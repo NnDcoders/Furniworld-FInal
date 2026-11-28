@@ -1,6 +1,5 @@
-RewriteEngine On
-
-# Exclude localhost from HTTPS redirection
-RewriteCond %{HTTP_HOST} !^localhost$ [NC]
-RewriteCond %{HTTPS} off
-RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [R=301,L]
+# config files and include-only PHP files are never served directly
+<FilesMatch "^(config.*|db|auth|hash-password)\.php$">
+  Require all denied
+</FilesMatch>
+php_flag display_errors off
