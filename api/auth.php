@@ -126,15 +126,18 @@ function admin_login(string $username, string $password): array {
   auth_start();
   $username = cut(trim($username), 50);                        // admins.username is VARCHAR(50)
   $ip = client_ip();
+  /* What was typed is NEVER stored: people sometimes type their password into the username box.
+     The lockout counters use a one-way hash of the (lower-cased) name instead. */
+  $ukey = hash('sha256', strtolower($username));
   $bad = [false, 'Invalid username or password.', 401];
   if ($username === '' || $password === '' || strlen($password) > 200) return [false, 'Invalid username or password.', 400];
 
   /* 1) lockout: count recent FAILED attempts (the table only ever holds failures; a success clears them) */
   $w = FW_WINDOW_MINUTES;
   $since = "attempted_at > (NOW() - INTERVAL $w MINUTE)";
-  $pair = (int)db_val("SELECT COUNT(*) FROM login_attempts WHERE ip = ? AND username = ? AND $since", [$ip, $username]);
+  $pair = (int)db_val("SELECT COUNT(*) FROM login_attempts WHERE ip = ? AND username = ? AND $since", [$ip, $ukey]);
   $byIp = (int)db_val("SELECT COUNT(*) FROM login_attempts WHERE ip = ? AND $since", [$ip]);
-  $byUs = (int)db_val("SELECT COUNT(*) FROM login_attempts WHERE username = ? AND $since", [$username]);
+  $byUs = (int)db_val("SELECT COUNT(*) FROM login_attempts WHERE username = ? AND $since", [$ukey]);
   if ($pair >= FW_MAX_PAIR || $byIp >= FW_MAX_IP || $byUs >= FW_MAX_USER) {
     return [false, "Too many failed attempts. Please wait $w minutes and try again.", 429];
   }
@@ -143,8 +146,8 @@ function admin_login(string $username, string $password): array {
   $row   = db_row('SELECT id, username, password, name, role, is_active FROM admins WHERE username = ?', [$username]);
   $match = password_verify($password, $row ? (string)$row['password'] : FW_DUMMY_HASH);
   if (!$row || !$match || (int)$row['is_active'] !== 1) {
-    db_exec('INSERT INTO login_attempts (ip, username) VALUES (?, ?)', [$ip, $username]);
-    audit($row ? (int)$row['id'] : null, 'login_failed', 'admins', $row ? (int)$row['id'] : null, ['username' => $username]);
+    db_exec('INSERT INTO login_attempts (ip, username) VALUES (?, ?)', [$ip, $ukey]);
+    audit($row ? (int)$row['id'] : null, 'login_failed', 'admins', $row ? (int)$row['id'] : null, ['username' => $row ? $row['username'] : '(no such account)']);
     return $bad;
   }
 
@@ -156,7 +159,7 @@ function admin_login(string $username, string $password): array {
     db_exec('UPDATE admins SET password = ? WHERE id = ?', [password_hash($password, PASSWORD_DEFAULT), (int)$row['id']]);
   }
   db_exec('UPDATE admins SET last_login_at = NOW() WHERE id = ?', [(int)$row['id']]);
-  db_exec('DELETE FROM login_attempts WHERE ip = ? AND username = ?', [$ip, $username]);
+  db_exec('DELETE FROM login_attempts WHERE ip = ? AND username = ?', [$ip, $ukey]);
   if (random_int(1, 50) === 1) db_exec('DELETE FROM login_attempts WHERE attempted_at < (NOW() - INTERVAL 1 DAY)');   // housekeeping
   audit((int)$row['id'], 'login', 'admins', (int)$row['id']);
   return [true, '', 200];

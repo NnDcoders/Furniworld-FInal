@@ -13,20 +13,54 @@ const fdate=d=>new Date(d).toLocaleDateString('en-IN',{day:'2-digit',month:'shor
    products, categories, orders, customers, inquiries, careers, vendors, feedback,
    gallery, projects, services, team, newsletter, content (object), settings (object), cart, user
    ========================================================================== */
-const DB={
- /* TODO PHP: load a collection (list) or an object (content/settings). `f` is the fallback value. */
- getData(c,f=[]){return f},
- /* TODO PHP: save a whole collection/object. */
- saveData(c,d){return d},
- /* TODO PHP: INSERT a row and return it WITH the id/createdAt that the database created. */
- addItem(c,item){return item},
- /* TODO PHP: UPDATE a row by id and return the updated row. */
- updateItem(c,id,patch){return null},
- /* TODO PHP: DELETE a row by id. */
- deleteItem(c,id){},
- /* TODO PHP: SELECT one row by id. */
- getItemById(c,id){return undefined}
-};
+const DB=(()=>{
+ /* ---------------------------------------------------------------------------------------------
+    Data layer. The page asks the PHP API ONCE (api/bootstrap.php, or api/admin-bootstrap.php inside
+    the admin panel), keeps the answer in memory, and DB.getData()/getItemById() read from it
+    synchronously — so all the existing page code keeps working unchanged.
+    Pages and the admin start only after DB.ready (see ui.js / pages.js / fx.js / admin.js).
+    --------------------------------------------------------------------------------------------- */
+ const ds=(document.body&&document.body.dataset)||{},isAdmin=!!ds.admin,isLogin=ds.admin==='login';
+ const base=new URL('../api/',(document.currentScript&&document.currentScript.src)||location.href).href;
+ let cache={};
+ const clone=v=>typeof structuredClone==='function'?structuredClone(v):JSON.parse(JSON.stringify(v));   /* callers may sort/push freely without touching the shared copy */
+ const onDom=f=>document.readyState==='loading'?document.addEventListener('DOMContentLoaded',f):f();
+ const ready=isLogin?Promise.resolve():fetch(base+(isAdmin?'admin-bootstrap.php':'bootstrap.php'),{credentials:'same-origin',headers:{Accept:'application/json'}})
+  .then(r=>{
+   if(r.status===401&&isAdmin){location.href='login.php';return new Promise(()=>{})}     /* session ended: back to the login page */
+   if(!r.ok)throw new Error('HTTP '+r.status);
+   return r.json()})
+  .then(j=>{if(!j||j.ok!==true)throw new Error('Unexpected response');cache=j.data||{};api.me=j.me||null})
+  .catch(e=>{api.failed=true;console.error('[Furniworld] could not load data:',e);
+   onDom(()=>document.body.insertAdjacentHTML('afterbegin','<div role="alert" style="position:relative;z-index:9999;padding:.9rem 1rem;text-align:center;background:#fff3cd;color:#664d03;font:600 14px/1.4 sans-serif">We could not load the latest data. Please refresh the page in a moment.</div>'))});
+ const csrf=()=>{const m=document.querySelector('meta[name="csrf-token"]');return m?m.content:''};
+ const send=async body=>{
+  let r;
+  try{r=await fetch(base+'admin-write.php',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json',Accept:'application/json','X-CSRF-Token':csrf()},body:JSON.stringify(body)})}
+  catch(e){throw new Error('Could not reach the server. Check your connection and try again.')}
+  let j=null;try{j=await r.json()}catch(e){}
+  if(r.status===401){location.href='login.php';return new Promise(()=>{})}                 /* signed out meanwhile */
+  if(!r.ok||!j||j.ok!==true){const err=new Error((j&&j.error)||('Could not save (error '+r.status+')'));err.field=j&&j.field;err.status=r.status;throw err}
+  for(const k in (j.refresh||{}))cache[k]=j.refresh[k];                                    /* swap in the fresh data the server sent back */
+  api.warnings=j.warnings||[];
+  return j};
+ const api={
+  ready,failed:false,me:null,
+  /* collection (list) or object (content / settings). `f` is the fallback when the collection does not exist. */
+  getData(c,f=[]){const v=cache[c];return v===undefined?f:clone(v)},
+  /* SELECT one row by id (ids are strings everywhere) */
+  getItemById(c,id){const l=cache[c];const r=Array.isArray(l)?l.find(x=>String(x.id)===String(id)):undefined;return r===undefined?undefined:clone(r)},
+  /* ---- WRITES (admin panel): one request to api/admin-write.php, which validates everything, saves in one transaction,
+         and answers with the refreshed data. Each method returns a PROMISE: await it, and catch() to show the message.
+         Visitors' actions (cart, orders, forms) are connected in the later steps and still do nothing here. ---- */
+  warnings:[],
+  addItem(c,item){return isAdmin&&c!=='cart'?send({op:'create',coll:c,data:item}).then(j=>clone(j.item)):item},
+  updateItem(c,id,patch){return isAdmin&&c!=='cart'?send({op:'update',coll:c,id:String(id),data:patch}).then(j=>clone(j.item)):null},
+  deleteItem(c,id){return isAdmin&&c!=='cart'?send({op:'delete',coll:c,id:String(id)}).then(()=>{}):undefined},
+  saveData(c,d){return isAdmin&&c!=='cart'&&c!=='user'?send({op:'save',coll:c,data:d}).then(()=>clone(cache[c])):d}
+ };
+ return api;
+})();
 const Cats={all:()=>DB.getData('categories').slice().sort((a,b)=>(a.order===0||a.order==='0'||+a.order?+a.order:99)-(b.order===0||b.order==='0'||+b.order?+b.order:99)),subs:c=>Array.isArray(c&&c.subcategories)?c.subcategories:[],
  /* hierarchy: a category with parent:'Home Furniture' is a child (room) of Home Furniture */
  isChild:c=>!!(c&&c.parent&&DB.getData('categories').some(x=>x.name===c.parent)),top:()=>Cats.all().filter(c=>!Cats.isChild(c)),kids:n=>Cats.all().filter(c=>c.parent===n),isParent:c=>Cats.kids(c.name).length>0,leaf:()=>Cats.all().filter(c=>!Cats.isParent(c)),names:n=>[n,...Cats.kids(n).map(k=>k.name)],img:(c,e)=>`<img src="${e(c.image)}" alt="${e(c.name)}" loading="lazy" onerror="this.onerror=null;this.src='${e(c.fallback||'assets/images/categories/living-room.svg')}'">`};

@@ -5,17 +5,29 @@ auth_start();
 
 if (admin_current()) { header('Location: dashboard.php'); exit; }     // already signed in
 
+/* Post/Redirect/Get: a failed login redirects back to this page, so pressing refresh (F5) only reloads the page.
+   It never re-sends the form, so a refresh can no longer count as one more failed attempt. */
 $error = ''; $user = '';
 if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
   $user = cut(trim((string)($_POST['username'] ?? '')), 50);
-  if (!csrf_valid($_POST['csrf'] ?? null)) {
-    $error = 'Your session expired. Please try again.';
+  if (!isset($_COOKIE[FW_SESSION_NAME])) {
+    $error = 'Your browser must allow cookies to sign in. Please enable them and try again.';   // no session cookie: a redirect could not carry the message
   } else {
-    [$ok, $msg, $status] = admin_login($user, (string)($_POST['password'] ?? ''));
-    if ($ok) { header('Location: dashboard.php'); exit; }
-    $error = $msg;
-    http_response_code($status);
+    if (!csrf_valid($_POST['csrf'] ?? null)) {
+      $_SESSION['login_flash'] = ['error' => 'Your session expired. Please try again.', 'user' => $user];
+    } else {
+      [$ok, $msg] = admin_login($user, (string)($_POST['password'] ?? ''));
+      if ($ok) { header('Location: dashboard.php'); exit; }
+      $_SESSION['login_flash'] = ['error' => $msg, 'user' => $user];
+    }
+    header('Location: login.php', true, 303);
+    exit;
   }
+} else {
+  $flash = $_SESSION['login_flash'] ?? null;          // shown once, then forgotten
+  unset($_SESSION['login_flash']);
+  $error = is_array($flash) ? (string)($flash['error'] ?? '') : '';
+  $user  = is_array($flash) ? (string)($flash['user'] ?? '') : '';
 }
 ?>
 <!DOCTYPE html>
