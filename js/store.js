@@ -57,7 +57,9 @@ const DB=(()=>{
   addItem(c,item){return isAdmin&&c!=='cart'?send({op:'create',coll:c,data:item}).then(j=>clone(j.item)):item},
   updateItem(c,id,patch){return isAdmin&&c!=='cart'?send({op:'update',coll:c,id:String(id),data:patch}).then(j=>clone(j.item)):null},
   deleteItem(c,id){return isAdmin&&c!=='cart'?send({op:'delete',coll:c,id:String(id)}).then(()=>{}):undefined},
-  saveData(c,d){return isAdmin&&c!=='cart'&&c!=='user'?send({op:'save',coll:c,data:d}).then(()=>clone(cache[c])):d}
+  saveData(c,d){return isAdmin&&c!=='cart'&&c!=='user'?send({op:'save',coll:c,data:d}).then(()=>clone(cache[c])):d},
+  /* Media library: replace one image with another EVERYWHERE it is used. Resolves with how many places changed. */
+  replaceImage(oldV,newV){return isAdmin?send({op:'replace_image',coll:'media',data:{old:oldV,new:newV}}).then(j=>j.count||0):Promise.resolve(0)}
  };
  return api;
 })();
@@ -82,6 +84,7 @@ const Shop={
 /* ---------- Media API: validation of images chosen by the admin ----------
    Rules: direct file upload only (no URLs), JPG/PNG/WebP/SVG, max 2 MB. */
 const Media={
+ URL:new URL('../api/admin-upload.php',(document.currentScript&&document.currentScript.src)||location.href).href,
  MAX:2*1024*1024,
  TYPES:['image/jpeg','image/png','image/webp','image/svg+xml'],
  LABEL:'JPG, PNG, WebP or SVG · max 2 MB',
@@ -97,6 +100,14 @@ const Media={
  /* an image reference is allowed only if it is an uploaded data: image or one of the site's own assets/ files — or an https://images.unsplash.com photo link — no other web links */
  isAllowedSrc:s=>s==null||s===''||/^data:image\/(jpeg|png|webp|svg\+xml);base64,/i.test(s)||/^assets\/[\w\-\/.]+$/.test(s)||/^https:\/\/images\.unsplash\.com\/[\w\-\/.?=&%]+$/.test(s),
  sanitize:s=>Media.isAllowedSrc(s)?(s||''):'',
- /* TODO PHP: upload the file to the server (e.g. api/upload.php) and resolve with the stored path, e.g. 'assets/uploads/xyz.jpg'. */
- process(file){return new Promise((res,rej)=>{const c=Media.check(file);if(!c.ok)return rej(new Error(c.reason));rej(new Error('Image upload is not connected yet (PHP upload endpoint needed).'))})}
+ /* Uploads the file to api/admin-upload.php (admin only) and resolves with the stored path, e.g. 'assets/uploads/20261130-ab12.jpg'. */
+ process(file){return new Promise(async(res,rej)=>{const c=Media.check(file);if(!c.ok)return rej(new Error(c.reason));
+  const m=document.querySelector('meta[name="csrf-token"]'),fd=new FormData();fd.append('file',file);
+  let r,j=null;
+  try{r=await fetch(Media.URL,{method:'POST',credentials:'same-origin',headers:{Accept:'application/json','X-CSRF-Token':m?m.content:''},body:fd})}
+  catch(e){return rej(new Error('Could not reach the server. Check your connection and try again.'))}
+  try{j=await r.json()}catch(e){}
+  if(r.status===401){location.href='login.php';return}
+  if(!r.ok||!j||j.ok!==true||!j.path)return rej(new Error((j&&j.error)||('Upload failed (error '+r.status+').')));
+  res(j.path)})}
 };

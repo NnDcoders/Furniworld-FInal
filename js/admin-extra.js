@@ -27,8 +27,8 @@ A.imgMap = () => {
 A.imgs = () => [...A.imgMap().keys()].filter(Media.isAllowedSrc);
 
 /* universal replace of an image everywhere */
-/* TODO PHP: replace an image path everywhere it is used in the database; return how many places changed. */
-A.replaceImg = (oldV, newV) => 0;
+/* Replaces an image path everywhere it is used (server-side, one transaction). Returns a Promise of how many places changed. */
+A.replaceImg = (oldV, newV) => DB.replaceImage(oldV, newV);
 
 /* compact image input: hidden value + thumb + buttons */
 A.imgIn = (name, val, attr = '') => `<div class="imgin" ${attr}><img class="tn" src="${esc(IS(val))}" alt="" onerror="this.style.opacity=.25"><input type="hidden" name="${name}" value="${esc(val||'')}"><div class="ib2"><label class="btn sm gh" style="cursor:pointer"><i class="bi bi-upload"></i> Upload<input type="file" accept="image/jpeg,image/png,image/webp,image/svg+xml" hidden></label><button type="button" class="btn sm gh" data-ii="lib"><i class="bi bi-images"></i> Library</button></div><small style="display:block;margin-top:.3rem;font-size:.7rem;opacity:.7">${Media.LABEL}</small></div>`;
@@ -378,8 +378,13 @@ A.pages.media = function () {
     $('#ct').innerHTML = `<div class="ph"><div><h1>Media library</h1><p>Every image on the website. Replace one and it changes <b>everywhere</b> it is used.</p></div><div class="acts"><label class="btn ac" style="cursor:pointer"><i class="bi bi-cloud-upload"></i> Add photos to Gallery<input type="file" id="mu" accept="image/jpeg,image/png,image/webp,image/svg+xml" multiple hidden></label></div></div>
  <div class="mg">${[...im.entries()].sort((a,b)=>b[1]-a[1]).map(([s,n])=>`<div class="mc"><div class="mt"><img src="${esc(IS(s))}" alt="" loading="lazy"></div><div class="mi"><small title="${esc(s.startsWith('data:')?'Uploaded image':s)}">${esc(s.startsWith('data:')?'Uploaded image':s.split('/').slice(-2).join('/'))}</small><span>Used ${n}×</span></div><div class="imgin" data-s="${esc(s)}" style="padding:0 .7rem .7rem"><div class="ib2"><label class="btn sm ac" style="cursor:pointer"><i class="bi bi-arrow-repeat"></i> Replace<input type="file" accept="image/jpeg,image/png,image/webp,image/svg+xml" hidden></label></div></div></div>`).join('')}</div>`;
 
-    const apply = (old, nv) => {
-      const n = A.replaceImg(old, nv);
+    const apply = async (old, nv) => {
+      let n = 0;
+      try {
+        n = await A.replaceImg(old, nv);
+      } catch (x) {
+        return A.toast(x.message || 'Could not replace the image', 1);
+      }
       A.toast(n ? `Replaced in ${n} place${n>1?'s':''} ✓` : 'Nothing to replace');
       draw();
     };
@@ -394,7 +399,7 @@ A.pages.media = function () {
         return;
       }
       try {
-        apply(i.closest('.imgin').dataset.s, await Media.process(f));
+        await apply(i.closest('.imgin').dataset.s, await Media.process(f));
       } catch (x) {
         A.toast(x.message || 'Could not read that image', 1);
       }

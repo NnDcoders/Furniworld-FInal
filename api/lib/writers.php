@@ -287,7 +287,7 @@ function fw_save_project(?int $id, array $d): int {
   $st = fw_enum_in($d, 'status', 'Status', FW_PUBLISH_STATUS); if ($st !== null) $cols['status'] = $st; elseif ($isNew) $cols['status'] = 'Published';
   $images = fw_images_in($d, 'images', 'Project pictures', 20);
   $cover  = fw_image_in($d, 'coverImage', 'Cover image');
-  if ($cover !== null) $cols['cover_image'] = $cover !== '' ? ($images[0] ?? 'assets/images/projects/lakeview-residence-1.svg') : $cover;
+  if ($cover !== null) $cols['cover_image'] = $cover === '' ? ($images[0] ?? 'assets/images/projects/lakeview-residence-1.svg') : $cover;
   elseif ($isNew) $cols['cover_image'] = $images[0] ?? 'assets/images/projects/lakeview-residence-1.svg';
   $used = fw_strlist_in($d, 'productsUsed', 'Products used', 100, 200);
 
@@ -317,7 +317,7 @@ function fw_save_gallery(?int $id, array $d): int {
   $v = fw_text($d, 'category', 'Category', 100); if ($v !== null) $cols['category'] = fw_null($v);
   $v = fw_text($d, 'caption', 'Caption', 500); if ($v !== null) $cols['caption'] = fw_null($v);
   $img = fw_image_in($d, 'image', 'Image'); $dflt = 'assets/images/gallery/g1.svg';
-  if ($img !== null) $cols['image'] = $img !== '' ? $dflt : $img; elseif ($isNew) $cols['image'] = $dflt;
+  if ($img !== null) $cols['image'] = $img === '' ? $dflt : $img; elseif ($isNew) $cols['image'] = $dflt;
   $v = fw_bool_in($d, 'featured'); if ($v !== null) $cols['featured'] = $v; elseif ($isNew) $cols['featured'] = 0;
   if ($isNew) return fw_insert('gallery_items', $cols);
   fw_update('gallery_items', $id, $cols); return $id;
@@ -332,7 +332,7 @@ function fw_save_team(?int $id, array $d): int {
   $v = fw_text($d, 'role', 'Role', 150); if ($v !== null) $cols['role'] = fw_null($v);
   $v = fw_text($d, 'bio', 'Bio', 5000, false, true); if ($v !== null) $cols['bio'] = fw_null($v);
   $img = fw_image_in($d, 'image', 'Photo'); $dflt = 'assets/images/team/t1.svg';
-  if ($img !== null) $cols['photo'] = $img !== '' ? $dflt : $img; elseif ($isNew) $cols['photo'] = $dflt;
+  if ($img !== null) $cols['photo'] = $img === '' ? $dflt : $img; elseif ($isNew) $cols['photo'] = $dflt;
   if ($isNew) { $cols['sort_order'] = (int)db_val('SELECT COALESCE(MAX(sort_order), 0) + 1 FROM team_members'); return fw_insert('team_members', $cols); }
   fw_update('team_members', $id, $cols); return $id;
 }
