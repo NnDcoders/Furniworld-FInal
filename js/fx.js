@@ -364,12 +364,28 @@
     if (f && u) f.style.backgroundImage = `url('${u}')`;
   }
 
+  /* ---- optional background pictures (admin → Website content → Site images: hero and call-to-action) ---- */
+  function sectionBgs() {
+    const safe = u => String(u).replace(/['"()\\\s]/g, c => encodeURIComponent(c));
+    const set = (sel, key, a = .72) => {
+      const el = document.querySelector(sel), u = Content.t(key);
+      if (el && u) {
+        el.style.backgroundImage = `linear-gradient(rgba(10,27,84,${a}), rgba(10,27,84,${a})), url('${safe(u)}')`;
+        el.style.backgroundSize = 'cover';
+        el.style.backgroundPosition = 'center';
+      }
+    };
+    set('.hx-hero', 'img.heroBg');
+    set('.hx-cta', 'img.ctaBg');
+    if (!document.querySelector('.ft-wood')) set('footer.ft2', 'img.footBg', .9);   /* the current footer has no "wood" strip: use the whole footer */
+  }
+
   /* ---- live edit mode (admin → "Edit live site") ---- */
   function edit() {
     if (!EDIT) return;
     body.classList.add('editing');
 
-    body.insertAdjacentHTML('beforeend', '<div class="edbar" role="region" aria-label="Live edit"><b><i class="bi bi-pencil-square"></i> Live edit</b><span>Click any dotted text to edit. Saves automatically.</span><a href="admin/content.html">Admin panel</a><a href="' + location.pathname.split('/').pop() + '" class="ex">Exit</a></div>');
+    body.insertAdjacentHTML('beforeend', '<div class="edbar" role="region" aria-label="Live edit"><b><i class="bi bi-pencil-square"></i> Live edit</b><span>Click any dotted text to edit. Saves automatically.</span><a href="admin/content.php">Admin panel</a><a href="' + location.pathname.split('/').pop() + '" class="ex">Exit</a></div>');
 
     document.addEventListener('click', e => {
       if (e.target.closest('.edbar')) return;
@@ -413,12 +429,10 @@
 
   /* ---- bootstrap ---- */
   function init() {
-    dust();
-    hero();
-    cuts();
-    floats();
-    foot();
-    edit();
+    /* each effect is independent: if one fails (no canvas, an old browser ...) the others still run */
+    [dust, hero, cuts, floats, foot, sectionBgs, edit].forEach(fn => {
+      try { fn(); } catch (e) { console.error('[Furniworld] effect failed:', e); }
+    });
     UI.reveal();
   }
 

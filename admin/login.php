@@ -42,9 +42,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
     <title>Admin Login · Furniworld</title>
 
     <!-- CSS Stylesheets -->
-    <link rel="stylesheet" href="../css/fonts.css?v=14">
-    <link rel="stylesheet" href="../css/bootstrap-icons.css?v=14">
-    <link rel="stylesheet" href="../css/admin.css?v=14">
+    <link rel="stylesheet" href="../css/fonts.css?v=15">
+    <link rel="stylesheet" href="../css/bootstrap-icons.css?v=15">
+    <link rel="stylesheet" href="../css/admin.css?v=15">
 
     <!-- Favicon -->
     <link rel="icon" href="../assets/brand/favicon-192.png">
@@ -135,12 +135,12 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
     </div>
 
     <!-- JavaScript Files -->
-    <script src="../js/config.js?v=14"></script>
-    <script src="../js/options.js?v=14"></script>
-    <script src="../js/store.js?v=14"></script>
-    <script src="../js/content.js?v=14"></script>
-    <script src="../js/admin.js?v=14"></script>
-    <script src="../js/admin-extra.js?v=14"></script>
+    <script src="../js/config.js?v=15"></script>
+    <script src="../js/options.js?v=15"></script>
+    <script src="../js/store.js?v=15"></script>
+    <script src="../js/content.js?v=15"></script>
+    <script src="../js/admin.js?v=15"></script>
+    <script src="../js/admin-extra.js?v=15"></script>
 
 </body>
 </html>

@@ -249,7 +249,8 @@ const UI = {
     const SOC = [
             ['instagram', 'Instagram', so.instagram || SITE.social.instagram],
             ['facebook', 'Facebook', so.facebook || SITE.social.facebook],
-            ['pinterest', 'Pinterest', so.pinterest || SITE.social.pinterest]
+            ['pinterest', 'Pinterest', so.pinterest || SITE.social.pinterest],
+            ['youtube', 'YouTube', so.youtube || SITE.social.youtube]
           ].filter(s => s[2]),
           waU = Mailer.whatsapp(Content.t('whatsapp.msg'));
 

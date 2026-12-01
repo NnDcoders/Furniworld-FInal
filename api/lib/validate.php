@@ -130,6 +130,12 @@ function fw_image_ok(string $v): bool {
   }
   return false;
 }
+/** only the SHAPE of an image reference (used for the image being replaced: the old file may no longer exist) */
+function fw_image_shape_ok(string $v): bool {
+  if (strlen($v) > 255) return false;
+  if (preg_match('#^https://images\.unsplash\.com/[\w\-/.?=&%]+$#', $v)) return true;
+  return (bool)preg_match('#^assets/[\w\-/.]+$#', $v) && strpos($v, '..') === false && strpos($v, '//') === false;
+}
 /** @return string|null  null = key absent; '' = cleared */
 function fw_image_in(array $d, string $k, string $label, bool $required = false): ?string {
   if (!fw_has($d, $k)) { if ($required) throw new FwInvalid("$label is required", $k); return null; }

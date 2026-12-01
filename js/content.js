@@ -5,7 +5,7 @@ const t_=(k,def,label,tab,sec,type)=>{TXT[k]={def,label,tab,sec,type:type||'text
 const l_=(k,o)=>{LISTS[k]=o};
 /* ---------- GLOBAL ---------- */
 t_('brand.a','Furni','Brand name – first part','global','Brand');t_('brand.b','world','Brand name – second part','global','Brand');
-t_('footer.copy','All rights reserved.','Footer copyright text','global','Footer');
+t_('footer.copy','All rights reserved.','Footer text after "© <year> Furniworld Pvt. Ltd." (the year changes by itself)','global','Footer');
 t_('whatsapp.on','yes','Floating WhatsApp / call button (yes / no)','global','Floating button');
 t_('whatsapp.msg','Hello Furniworld, I would like to know more about your furniture.','WhatsApp pre-filled message','global','Floating button','area');
 /* ---------- HOME ---------- */
@@ -71,7 +71,15 @@ const Content={get(){return DB.getData('content',{})},
 const T=k=>esc(Content.t(k));
 const X=k=>EDIT?`<span class="ed" data-t="${k}" contenteditable="plaintext-only" spellcheck="false">${esc(Content.t(k))}</span>`:esc(Content.t(k));
 const L=k=>Content.list(k);
-if(typeof DB!=='undefined')Content.applyTheme();
+/* The saved content arrives AFTER this script runs (it is fetched from the server), so the theme and the contact overrides
+   are applied again as soon as the data is there. The first call just paints the defaults without waiting. */
+function applyContact(){
+  /* admin → Website content → Contact details: the phone is also the WhatsApp number; the e-mail is the main address shown on the site */
+  const c=(Content.get().contact||{}),S=window.SITE;if(!S)return;
+  const ph=String(c.phone||'').trim();
+  if(ph){let d=ph.replace(/\D/g,'');if(d.length===10)d='91'+d;if(d.length>=10&&d.length<=15){S.phoneDisplay=ph;S.phoneTel='+'+d;S.whatsapp=d}}
+  const em=String(c.email||'').trim();if(em&&/^\S+@\S+\.\S{2,}$/.test(em)&&S.emails)S.emails.info=em}
+if(typeof DB!=='undefined'){Content.applyTheme();DB.ready.then(()=>{Content.applyTheme();applyContact()})}
 /* image slots (editable in admin → Website content → Images) */
 t_('img.heroBg','','Hero background image (optional – navy sky by default)','global','Site images','image');
 

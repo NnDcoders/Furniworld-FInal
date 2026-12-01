@@ -100,7 +100,7 @@ function fw_save_category(?int $id, array $d): int {
   $image    = fw_image_in($d, 'image', 'Image');
   $dflt     = 'assets/images/categories/living-room.svg';
   if ($fallback !== null) $cols['fallback_image'] = $fallback !== '' ? $fallback : $dflt; elseif ($isNew) $cols['fallback_image'] = $dflt;
-  if ($image !== null)    $cols['image']          = $image !== '' ? $image : ($cols['fallback_image'] ?? $dflt); elseif ($isNew) $cols['image'] = $cols['fallback_image'] ?? $dflt;
+  if ($image !== null)    $cols['image']          = $image !== '' ? $image : ($cols['fallback_image'] ?? ($old['fallback_image'] ?? $dflt)); elseif ($isNew) $cols['image'] = $cols['fallback_image'] ?? $dflt;
 
   $subs = fw_strlist_in($d, 'subcategories', 'Sub-categories', 100, 150);
 
@@ -287,8 +287,11 @@ function fw_save_project(?int $id, array $d): int {
   $st = fw_enum_in($d, 'status', 'Status', FW_PUBLISH_STATUS); if ($st !== null) $cols['status'] = $st; elseif ($isNew) $cols['status'] = 'Published';
   $images = fw_images_in($d, 'images', 'Project pictures', 20);
   $cover  = fw_image_in($d, 'coverImage', 'Cover image');
-  if ($cover !== null) $cols['cover_image'] = $cover === '' ? ($images[0] ?? 'assets/images/projects/lakeview-residence-1.svg') : $cover;
-  elseif ($isNew) $cols['cover_image'] = $images[0] ?? 'assets/images/projects/lakeview-residence-1.svg';
+  /* a cleared cover falls back to the first gallery picture: the new list if it was sent, otherwise the stored one */
+  $first = $images !== null ? ($images[0] ?? null) : ($old ? db_val('SELECT path FROM project_images WHERE project_id = ? ORDER BY sort_order, id LIMIT 1', [$id]) : null);
+  $first = $first ?? 'assets/images/projects/lakeview-residence-1.svg';
+  if ($cover !== null) $cols['cover_image'] = $cover === '' ? $first : $cover;
+  elseif ($isNew) $cols['cover_image'] = $first;
   $used = fw_strlist_in($d, 'productsUsed', 'Products used', 100, 200);
 
   if ($isNew) $id = fw_insert('projects', $cols); else fw_update('projects', $id, $cols);
@@ -394,12 +397,50 @@ function fw_save_content($obj): void {
   else db_exec('DELETE FROM site_content');
 }
 
+/* ================================================================== MEDIA: replace an image everywhere */
+/**
+ * Swap one image path for another in EVERY place the website uses it (products, projects, categories, services, gallery,
+ * team, logo / payment QR in the settings, and inside the website-content texts). Returns how many places changed.
+ * The old file is left on disk (other pages, past orders or backups may still point to it).
+ */
+function fw_replace_image(array $d): int {
+  $old = (isset($d['old']) && is_string($d['old'])) ? trim($d['old']) : '';
+  $new = (isset($d['new']) && is_string($d['new'])) ? trim($d['new']) : '';
+  if ($old === '' || $new === '') throw new FwInvalid('Choose the image to replace and the new image');
+  if (!fw_image_shape_ok($old)) throw new FwInvalid('The image to replace is not valid', 'old');
+  $new = fw_check_image($new, 'The new image', 'new');
+  if ($old === $new) return 0;
+
+  $count = 0;
+  foreach ([['product_images', 'path'], ['project_images', 'path'], ['projects', 'cover_image'], ['categories', 'image'],
+            ['categories', 'fallback_image'], ['services', 'image'], ['gallery_items', 'image'], ['team_members', 'photo']] as $tc) {
+    $count += db_exec('UPDATE ' . db_ident($tc[0]) . ' SET ' . db_ident($tc[1]) . ' = ? WHERE ' . db_ident($tc[1]) . ' = ?', [$new, $old]);
+  }
+  $count += db_exec("UPDATE site_settings SET setting_val = ? WHERE setting_key IN ('logo', 'payQr') AND setting_val = ?", [$new, $old]);
+  /* texts/lists of the content editor are stored as JSON: replace the quoted string (with and without escaped slashes) */
+  foreach ([JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES, JSON_UNESCAPED_UNICODE] as $flags) {
+    $needle = json_encode($old, $flags); $repl = json_encode($new, $flags);
+    if ($needle === false || $repl === false || $needle === $repl) continue;
+    $count += (int)db_val('SELECT COALESCE(SUM((LENGTH(content_val) - LENGTH(REPLACE(content_val, ?, ?))) / LENGTH(?)), 0) FROM site_content WHERE INSTR(content_val, ?) > 0', [$needle, '', $needle, $needle]);
+    db_exec('UPDATE site_content SET content_val = REPLACE(content_val, ?, ?) WHERE INSTR(content_val, ?) > 0', [$needle, $repl, $needle]);
+  }
+  return $count;
+}
+
 /* ===================================================================== dispatcher */
 /**
  * @param mixed $data  array (assoc) for create/update/save; for coll=content an object (stdClass)
  * @return array ['id'=>?string, 'item'=>?array, 'refresh'=>[coll=>data], 'warnings'=>[]]
  */
 function fw_write(string $op, string $coll, ?int $id, $data, array $admin): array {
+  if ($coll === 'media') {                                           // image tools (not a table): replace an image everywhere
+    if ($op !== 'replace_image') throw new FwUnsupported('Unknown media action');
+    if (!is_array($data)) throw new FwInvalid('Invalid data');
+    $count = db_transaction(function () use ($data) { return fw_replace_image($data); });
+    $refresh = [];
+    if ($count > 0) foreach (['categories', 'products', 'services', 'projects', 'gallery', 'team', 'settings', 'content'] as $n) $refresh[$n] = fw_load_for_admin($n, $admin);
+    return ['id' => null, 'item' => null, 'count' => $count, 'refresh' => $refresh, 'warnings' => []];
+  }
   if (!isset(FW_REFRESH[$coll])) throw new FwUnsupported("Saving \"$coll\" from the admin panel is not available yet");
   $isObj = in_array($coll, ['settings', 'content'], true);
   if ($isObj && $op !== 'save') throw new FwInvalid('This section is saved as a whole');
