@@ -442,16 +442,17 @@ const F = {
             b.innerHTML = h;
             if (r === 'noreset') return;
             const ok = $('.form-ok', form);
+            const bad = !!(r && typeof r === 'object' && r.ok === false);   // the server said no: show why, keep what they typed
             let m = msg;
-            if (r && typeof r === 'object') {
-              if (r.via === 'mailto') m = 'Your message is saved. Your e-mail app has opened with it ready for ' + r.to + ' — please press Send. (You can also WhatsApp us on ' + SITE.phoneDisplay + ' or ' + SITE.phone2Display + '.)';
-              else if (r.msg) m = r.msg;
-            }
+            if (bad) m = r.msg || 'We could not send your message right now. Please try again, or call us on ' + SITE.phoneDisplay + '.';
+            else if (r && typeof r === 'object' && r.msg) m = r.msg;
             if (m) {
               ok.hidden = false;
+              ok.classList.toggle('err', bad);
               ok.textContent = m;
               ok.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
             }
+            if (bad) return;
             form.reset();
             $$('.rate button', form).forEach(x => x.classList.remove('on'));
           }, wait);

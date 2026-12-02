@@ -1,3 +1,7 @@
 api/config.db.php
 
 assets/uploads/
+
+# private uploads from the careers / vendor forms must never be committed
+storage/applications/*
+!storage/applications/.gitkeep

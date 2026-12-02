@@ -268,3 +268,6 @@ html,body{overflow-x:clip;max-width:100%}
 /* 4) Elements with the [hidden] attribute must stay hidden even when a class sets display
       (the empty green "success" box was showing under every form before submit). */
 [hidden]{display:none!important}
+
+/* Step 6: a form message that is an error (server said no): same box, red instead of green, nothing the visitor typed is lost */
+.form-ok.err{background:#f6e3df;color:#8a2f22}.form-ok.err::before{content:"!"}

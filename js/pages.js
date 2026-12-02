@@ -241,23 +241,21 @@ const Pages = {
       fr();
     }
 
-    /* newsletter form */
+    /* newsletter form: saved in the database (newsletter_subscribers) and the info@ mailbox is told */
     $('#nlf') && ($('#nlf').onsubmit = e => {
       e.preventDefault();
-      const v = e.target.email.value.trim();
+      const f = e.target,
+            v = f.email.value.trim(),
+            btn = f.querySelector('button');
       if (!/^\S+@\S+\.\S{2,}$/.test(v)) return $('#nlm').textContent = 'Please enter a valid email.';
-      DB.addItem('newsletter', { email: v });
-      $('#nlm').textContent = 'Thank you, you are on the list.';
-      e.target.reset();
-      Mailer.send({
-        route: 'newsletter',
-        subject: 'Newsletter sign-up',
-        rows: [
-          { l: 'Email', v: v },
-          { l: 'Source', v: 'Website footer / home page' }
-        ],
-        replyTo: v,
-        noFallback: true
+      if (btn) btn.disabled = true;
+      $('#nlm').textContent = 'Subscribing…';
+      Mailer.submit('newsletter', { email: v }, f).then(r => {
+        $('#nlm').textContent = r.ok
+          ? (r.already ? 'You are already on our list. Thank you!' : 'Thank you, you are on the list.')
+          : r.msg;
+        if (r.ok) f.reset();
+        if (btn) btn.disabled = false;
       });
     });
   },
@@ -722,12 +720,16 @@ const Pages = {
     /* ---- order confirmation screen ---- */
     const done = Q.get('done');
     if (done) {
-      const o = DB.getData('orders').find(o => o.orderId === done),
-            mailed = Q.get('mail') === '1';
+      let o = null;
+      try {
+        const r = JSON.parse(sessionStorage.getItem('fw_last_order') || 'null');
+        if (r && r.orderId === done) o = { orderId: r.orderId, total: r.total, products: r.items || [], customer: r.customer || {} };
+      } catch (e) {}
+      const mailed = !!(o && o.customer.email);   // the server e-mails the confirmation to the address given at checkout
       const wa = o
         ? Mailer.whatsapp('Hello Furniworld, I have placed order ' + o.orderId + ' (Cash on Delivery, total ' + money(o.total) + '). Items: ' + o.products.map(x => x.name + ' x' + x.qty + (x.options ? ' [' + x.options + ']' : '')).join('; ') + '. Name: ' + o.customer.name + ', Phone: ' + o.customer.phone)
         : Mailer.whatsapp('Hello Furniworld, I have placed order ' + done);
-      M().innerHTML = `<section class="wrap" style="padding:3rem 0 6rem"><div class="done"><div class="ck"><i class="bi bi-check-lg"></i></div><span class="eyebrow">Order confirmed</span><h1 style="font-size:clamp(2.4rem,6vw,3.4rem);margin:1rem 0">Thank you${o?', '+esc(o.customer.name.split(' ')[0]):''}.</h1><p class="lead" style="margin:auto">Your order <b>${esc(done)}</b> has been placed${o?' — total '+money(o.total):''}. Payment is <b>Cash on Delivery</b>: pay when your furniture arrives.</p><p class="codn" style="display:inline-flex;margin:1.5rem 0 .6rem"><i class="bi bi-telephone"></i> Our team will call you shortly to confirm size, finish and delivery date.</p>${o&&mailed?`<p style="color:var(--mut);font-size:.92rem">A confirmation was sent to <b>${esc(o.customer.email)}</b>.</p>`:`<p style="color:var(--mut);font-size:.92rem">Your order is saved with us. For the fastest confirmation, message us on WhatsApp.</p>`}<div class="bt" style="justify-content:center;margin-top:1.4rem"><a class="btn-fw wab" href="${wa}" target="_blank" rel="noopener"><i class="bi bi-whatsapp"></i> Confirm on WhatsApp</a><a class="btn-fw ghost" href="shop.html">Continue shopping</a></div></div></section>`;
+      M().innerHTML = `<section class="wrap" style="padding:3rem 0 6rem"><div class="done"><div class="ck"><i class="bi bi-check-lg"></i></div><span class="eyebrow">Order confirmed</span><h1 style="font-size:clamp(2.4rem,6vw,3.4rem);margin:1rem 0">Thank you${o?', '+esc(o.customer.name.split(' ')[0]):''}.</h1><p class="lead" style="margin:auto">Your order <b>${esc(done)}</b> has been placed${o?' — total '+money(o.total):''}. Payment is <b>Cash on Delivery</b>: pay when your furniture arrives.</p><p class="codn" style="display:inline-flex;margin:1.5rem 0 .6rem"><i class="bi bi-telephone"></i> Our team will call you shortly to confirm size, finish and delivery date.</p>${o&&mailed?`<p style="color:var(--mut);font-size:.92rem">A confirmation email is on its way to <b>${esc(o.customer.email)}</b>.</p>`:`<p style="color:var(--mut);font-size:.92rem">Your order is saved with us. For the fastest confirmation, message us on WhatsApp.</p>`}<div class="bt" style="justify-content:center;margin-top:1.4rem"><a class="btn-fw wab" href="${wa}" target="_blank" rel="noopener"><i class="bi bi-whatsapp"></i> Confirm on WhatsApp</a><a class="btn-fw ghost" href="shop.html">Continue shopping</a></div></div></section>`;
       return;
     }
 
@@ -767,6 +769,10 @@ const Pages = {
     M().innerHTML = head('Cart', 'Checkout') + `<section class="wrap" style="padding-bottom:6rem"><div class="stp" id="stp">${['Customer','Delivery','Review','Confirm'].map((s,i)=>`<div>${i+1}. ${s}</div>`).join('')}</div><div class="cart"><div id="steps"><div data-s="0">${sf(fl,'s1')}</div><div data-s="1" hidden>${sf(al,'s2')}</div><div data-s="2" hidden><h3>Review your order</h3><div id="rv2" style="margin-top:1rem"></div></div><div data-s="3" hidden><h3 style="margin-bottom:1rem">Payment method</h3><div class="pay"><label class="on"><i class="bi bi-cash-coin" style="font-size:1.8rem;color:var(--gold)"></i><div><b>Cash on Delivery</b><br><small style="color:var(--mut)">Pay in cash when your furniture is delivered. No advance payment, no online payment.</small></div><i class="bi bi-check-circle-fill" style="margin-left:auto;color:var(--blue)"></i></label></div><p class="codn" style="margin-top:1rem"><i class="bi bi-telephone"></i> After you place the order, our team will call you to confirm the details.</p></div><div class="bt" style="margin-top:1.8rem"><button class="btn-fw ghost" id="bk" hidden>Back</button><button class="btn-fw" id="nx">Continue</button></div></div><aside class="sum"><h3 style="margin-bottom:1rem">Summary</h3>${L.map(l=>`<div class="r"><span>${esc(l.p.name)} × ${l.qty}${l.opt?`<small class="ot">${esc(l.opt)}</small>`:''}</span><span>${money(l.unitSale*l.qty)}</span></div>`).join('')}<div class="r"><span>Shipping</span><span>${T.ship?money(T.ship):'Free'}</span></div><div class="r t"><span>Total</span><span>${money(T.total)}</span></div><p class="codn" style="margin:.8rem 0 0"><i class="bi bi-cash-coin"></i> Cash on Delivery</p></aside></div></section>`;
 
     let s = 0;
+    /* one random id per checkout screen: if "Place order" is pressed twice, or retried after a bad connection, the server returns the SAME order */
+    const REQ = window.crypto && crypto.getRandomValues
+      ? Array.from(crypto.getRandomValues(new Uint8Array(16)), x => x.toString(16).padStart(2, '0')).join('')
+      : Array.from({ length: 32 }, () => Math.floor(Math.random() * 16).toString(16)).join('');
     const f1 = $('#s1'),
           f2 = $('#s2');
     if (u.name) f1.name.value = u.name;
@@ -802,76 +808,40 @@ const Pages = {
       b.innerHTML = '<span class="spin"></span> Placing order…';
 
       const cu = { ...F.values(f1), ...F.values(f2) };
-      let c = DB.getData('customers').find(x => x.phone.slice(-10) === cu.phone.replace(/\D/g, '').slice(-10) || x.email === cu.email);
-      if (c) DB.updateItem('customers', c.id, cu);
-      else c = DB.addItem('customers', cu);
+      const hp = ($('[name="_hp"]', f1) || {}).value || '';
 
-      const o = DB.addItem('orders', {
-        orderId: 'FW' + Date.now().toString().slice(-8),
-        customer: { ...c, ...cu },
-        products: L.map(l => ({
-          id: l.p.id,
-          name: l.p.name,
-          image: l.p.images[0],
-          qty: l.qty,
-          price: l.unitMrp,
-          salePrice: l.unitSale,
-          options: l.opt,
-          note: l.note
-        })),
-        subtotal: T.sub,
-        discount: T.disc,
-        shipping: T.ship,
-        total: T.total,
-        paymentMethod: 'Cash on Delivery',
-        paymentStatus: 'Pending',
-        orderStatus: 'Pending'
+      /* Only WHAT the visitor chose goes to the server. It works out every price, the shipping, the stock and the order
+         number itself, saves the order, and e-mails the confirmation. `REQ` makes a double click or a retry harmless. */
+      DB.placeOrder({
+        requestId: REQ,
+        hp,
+        expectTotal: T.total,
+        customer: {
+          name: cu.name, phone: cu.phone, email: cu.email,
+          address1: cu.address1, address2: cu.address2, landmark: cu.landmark,
+          area: cu.area, pincode: cu.pincode, city: cu.city, state: cu.state
+        },
+        items: L.map(l => ({ id: l.p.id, qty: l.qty, sel: l.sel, size: l.size, note: l.note }))
+      }).then(r => {
+        try { sessionStorage.setItem('fw_last_order', JSON.stringify(r)); } catch (e) {}
+        DB.saveData('cart', []);
+        UI.cartBadge();
+        location.href = 'checkout.html?done=' + encodeURIComponent(r.orderId);
+      }).catch(err => {
+        b.disabled = false;
+        b.textContent = 'Place order · Cash on Delivery';
+        if (err.code === 'changed' || err.code === 'stock') {   // price, stock or options changed: reload the cart with fresh data
+          alert(err.message);
+          location.href = 'cart.html';
+          return;
+        }
+        if (err.code === 'invalid') {
+          UI.toast(err.message, true);
+          go(/^(name|phone|email)$/.test(err.field || '') ? 0 : 1);
+          return;
+        }
+        UI.toast(err.message, true);
       });
-
-      L.forEach(l => {
-        const pr = DB.getItemById('products', l.p.id);
-        if (pr) DB.updateItem('products', pr.id, { quantity: Math.max(0, pr.quantity - l.qty) });
-      });
-      DB.saveData('cart', []);
-
-      const addr = [cu.address1, cu.address2, cu.landmark, cu.area, cu.city, cu.state, cu.pincode].filter(Boolean).join(', ');
-
-      const rows = [
-        { l: 'Order ID', v: o.orderId },
-        { l: 'Payment', v: 'Cash on Delivery (pay on delivery)' },
-        { l: 'Customer', v: cu.name },
-        { l: 'Phone', v: cu.phone },
-        { l: 'Email', v: cu.email },
-        { l: 'Delivery address', v: addr },
-        ...L.map((l, i) => ({
-          l: 'Item ' + (i + 1),
-          v: l.p.name + ' × ' + l.qty + ' — ' + money(l.unitSale * l.qty) + (l.opt ? '\nOptions: ' + l.opt : '') + (l.note ? '\nNote: ' + l.note : '')
-        })),
-        { l: 'Shipping', v: T.ship ? money(T.ship) : 'Free' },
-        { l: 'Total to collect', v: money(T.total) }
-      ];
-
-      const finish = ok => {
-        location.href = 'checkout.html?done=' + o.orderId + '&mail=' + (ok ? '1' : '0');
-      };
-
-      Promise.race([
-        Mailer.send({
-          route: 'checkout',
-          subject: 'New COD order ' + o.orderId + ' — ' + cu.name + ' — ' + money(T.total),
-          rows,
-          replyTo: cu.email,
-          name: cu.name,
-          noFallback: true,
-          customer: {
-            email: cu.email,
-            name: cu.name,
-            subject: 'Order ' + o.orderId + ' received',
-            intro: 'Thank you for your order with Furniworld. Your order is confirmed and payment will be collected in cash on delivery. Our team will call you shortly to confirm size, finish and delivery date.'
-          }
-        }),
-        new Promise(r => setTimeout(() => r({ ok: false }), 9000))
-      ]).then(r => finish(r && r.ok), () => finish(false));
     };
   },
 
@@ -917,22 +887,8 @@ const Pages = {
         { k: 'contactNumber', l: 'Phone', t: 'tel', req: 1 },
         { k: 'context', l: 'Tell us about your space', t: 'textarea', req: 1 }
       ], 'sf', 'Send inquiry'));
-      F.bind($('#sf'), v => {
-        DB.addItem('inquiries', { ...v, category: 'Service: ' + s.name, status: 'New' });
-        return Mailer.send({
-          route: 'service',
-          subject: 'Service inquiry — ' + s.name + ' — ' + v.name,
-          rows: [
-            { l: 'Service', v: s.name },
-            { l: 'Name', v: v.name },
-            { l: 'Phone', v: v.contactNumber },
-            { l: 'Email', v: v.email },
-            { l: 'About their space', v: v.context }
-          ],
-          replyTo: v.email,
-          name: v.name
-        });
-      }, 'Thank you! Your inquiry has been sent to our sales team — we will call you shortly.');
+      F.bind($('#sf'), (v, form) => Mailer.submit('inquiry', { ...v, category: 'Service: ' + s.name }, form),
+        'Thank you! Your inquiry has reached our sales team. We will call you shortly.');
     });
   },
 
@@ -1050,22 +1006,22 @@ const Pages = {
           { k: 'subject', l: 'Subject', req: 1, full: 1 },
           { k: 'context', l: 'Message', t: 'textarea', req: 1 }
         ],
-        c: 'inquiries',
-        ok: 'Thank you — your message has been sent to our team. We reply within one working day.'
+        kind: 'inquiry',
+        ok: 'Thank you! Your message has reached our sales team. We usually reply within one working day.'
       },
       vendor: {
         h: 'contact.vendor.title',
         l: 'contact.vendor.lead',
         f: VF(),
-        c: 'vendors',
-        ok: 'Thank you — your vendor application was sent to our purchase team. They will contact you.'
+        kind: 'vendor',
+        ok: 'Thank you! Your vendor application has been received by our purchase team. We will contact you if it is a good fit.'
       },
       careers: {
         h: 'contact.careers.title',
         l: 'contact.careers.lead',
         f: CF(),
-        c: 'careers',
-        ok: 'Thank you — your application was sent to our HR team. We will be in touch.'
+        kind: 'careers',
+        ok: 'Thank you for applying! Our HR team has received your application and will get in touch if your profile matches.'
       }
     };
 
@@ -1101,16 +1057,8 @@ const Pages = {
         dr();
       };
 
-      F.bind($('#cf1'), v => {
-        DB.addItem('feedback', { ...v, rating: +v.rating, status: 'Pending', featured: false });
-        return Mailer.send({
-          route: 'feedback',
-          subject: 'Feedback (' + v.rating + '★) — ' + v.productOrService + ' — ' + v.name,
-          rows: rowsOf(fs, v),
-          replyTo: v.email,
-          name: v.name
-        });
-      }, 'Thank you! Your feedback has reached our customer-care team and will appear after approval.');
+      F.bind($('#cf1'), (v, form) => Mailer.submit('feedback', v, form),
+        'Thank you for your feedback! Our customer-care team has received it. It will appear on the site once it has been approved.');
 
       dr();
     };
@@ -1131,22 +1079,8 @@ const Pages = {
       }
       const o = T2[k];
       $('#cf').innerHTML = (o.h ? `<h2 class="ph2">${X(o.h)}</h2><p class="lead" style="margin-bottom:1.6rem">${X(o.l)}</p>` : '') + F.render(o.f, 'cf1', 'Submit');
-      F.bind($('#cf1'), (v, form) => {
-        DB.addItem(o.c, k === 'general' ? { ...v, context: v.subject + ': ' + v.context, status: 'New' } : { ...v, context: v.message || v.context, status: 'New' });
-        const rows = rowsOf(o.f, v);
-        let route, subj;
-        if (k === 'general') {
-          route = Mailer.routeFor(v.category);
-          subj = v.category + ' — ' + v.subject + ' — ' + v.name;
-        } else if (k === 'vendor') {
-          route = 'vendor';
-          subj = 'Vendor registration — ' + v.businessName + ' (' + v.category + ')';
-        } else {
-          route = 'careers';
-          subj = 'Job application — ' + v.position + ' — ' + v.name;
-        }
-        return Mailer.send({ route, subject: subj, rows, replyTo: v.email, name: v.name || v.contactPerson, form });
-      }, o.ok);
+      /* General inquiry -> sales@   Vendor registration -> purchase@   Careers -> hr@   (saved in the database first, then e-mailed) */
+      F.bind($('#cf1'), (v, form) => Mailer.submit(o.kind, v, form), o.ok);
     };
 
     const go = () => sel(location.hash.slice(1));

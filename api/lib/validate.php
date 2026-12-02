@@ -198,3 +198,8 @@ function fw_colors_in(array $d, string $k): ?array {
   }
   return array_values(array_unique($out));
 }
+
+/** true only when the request comes from this same computer (XAMPP): used to show the REAL error while developing, never on the live site */
+function fw_is_local(): bool { $ip = (string)($_SERVER['REMOTE_ADDR'] ?? ''); return $ip === '127.0.0.1' || $ip === '::1'; }
+/** the exception as one readable line (only ever sent to a local browser) */
+function fw_debug_line(Throwable $e): string { return get_class($e) . ': ' . $e->getMessage() . ' (' . basename($e->getFile()) . ':' . $e->getLine() . ')'; }

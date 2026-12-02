@@ -1,0 +1,8 @@
+# private files (resumes, portfolios): never served to the web. They are e-mailed to hr@/purchase@ and downloaded only through the admin panel.
+<IfModule mod_authz_core.c>
+  Require all denied
+</IfModule>
+<IfModule !mod_authz_core.c>
+  Order allow,deny
+  Deny from all
+</IfModule>

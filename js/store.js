@@ -22,6 +22,10 @@ const DB=(()=>{
     --------------------------------------------------------------------------------------------- */
  const ds=(document.body&&document.body.dataset)||{},isAdmin=!!ds.admin,isLogin=ds.admin==='login';
  const base=new URL('../api/',(document.currentScript&&document.currentScript.src)||location.href).href;
+ /* the visitor's CART lives in this browser (localStorage) and holds only choices: product id, quantity, options. Never prices: the server prices the order. */
+ const CART_KEY='fw_cart_v1';
+ const cartRead=()=>{try{const v=JSON.parse(localStorage.getItem(CART_KEY)||'[]');return Array.isArray(v)?v.filter(x=>x&&typeof x==='object'):[]}catch(e){return[]}};
+ const cartWrite=v=>{try{localStorage.setItem(CART_KEY,JSON.stringify(v))}catch(e){}};
  let cache={};
  const clone=v=>typeof structuredClone==='function'?structuredClone(v):JSON.parse(JSON.stringify(v));   /* callers may sort/push freely without touching the shared copy */
  const onDom=f=>document.readyState==='loading'?document.addEventListener('DOMContentLoaded',f):f();
@@ -47,19 +51,24 @@ const DB=(()=>{
  const api={
   ready,failed:false,me:null,
   /* collection (list) or object (content / settings). `f` is the fallback when the collection does not exist. */
-  getData(c,f=[]){const v=cache[c];return v===undefined?f:clone(v)},
+  getData(c,f=[]){if(c==='cart'&&!isAdmin)return cartRead();const v=cache[c];return v===undefined?f:clone(v)},
   /* SELECT one row by id (ids are strings everywhere) */
   getItemById(c,id){const l=cache[c];const r=Array.isArray(l)?l.find(x=>String(x.id)===String(id)):undefined;return r===undefined?undefined:clone(r)},
   /* ---- WRITES (admin panel): one request to api/admin-write.php, which validates everything, saves in one transaction,
          and answers with the refreshed data. Each method returns a PROMISE: await it, and catch() to show the message.
-         Visitors' actions (cart, orders, forms) are connected in the later steps and still do nothing here. ---- */
+         Visitors' CART is kept in this browser and their ORDER goes to api/order.php (Step 5); the other public forms are connected in Step 6. ---- */
   warnings:[],
   addItem(c,item){return isAdmin&&c!=='cart'?send({op:'create',coll:c,data:item}).then(j=>clone(j.item)):item},
   updateItem(c,id,patch){return isAdmin&&c!=='cart'?send({op:'update',coll:c,id:String(id),data:patch}).then(j=>clone(j.item)):null},
   deleteItem(c,id){return isAdmin&&c!=='cart'?send({op:'delete',coll:c,id:String(id)}).then(()=>{}):undefined},
-  saveData(c,d){return isAdmin&&c!=='cart'&&c!=='user'?send({op:'save',coll:c,data:d}).then(()=>clone(cache[c])):d},
+  saveData(c,d){if(c==='cart'&&!isAdmin){cartWrite(d);return d}return isAdmin&&c!=='cart'&&c!=='user'?send({op:'save',coll:c,data:d}).then(()=>clone(cache[c])):d},
   /* Media library: replace one image with another EVERYWHERE it is used. Resolves with how many places changed. */
-  replaceImage(oldV,newV){return isAdmin?send({op:'replace_image',coll:'media',data:{old:oldV,new:newV}}).then(j=>j.count||0):Promise.resolve(0)}
+  replaceImage(oldV,newV){return isAdmin?send({op:'replace_image',coll:'media',data:{old:oldV,new:newV}}).then(j=>j.count||0):Promise.resolve(0)},
+  /* Visitors: place the order. We send only WHAT was chosen; the server prices it. Resolves with the server's answer {ok,orderId,total,...};
+     rejects with an Error whose .message is safe to show and whose .code is 'changed' | 'stock' | 'invalid' | 'rate' | 'busy' | 'server' | 'network'. */
+  placeOrder(payload){return fetch(new URL('order.php',base).href,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json',Accept:'application/json'},body:JSON.stringify(payload)}).then(
+   r=>r.json().catch(()=>({ok:false,error:'The server sent an unreadable answer'})).then(j=>{if(!r.ok||!j.ok){const e=new Error((j.error||'We could not place your order')+(j.detail?'  [local debug: '+j.detail+']':''));e.code=j.code||'server';e.field=j.field;throw e}return j}),
+   ()=>{const e=new Error('No connection. Please check your internet and try again');e.code='network';throw e})}
  };
  return api;
 })();

@@ -32,10 +32,32 @@ const Mailer=(()=>{
   if(location.protocol==='file:')return o.noFallback?{ok:false,via:'none'}:fallback(o,'This site is opened from a file, not a web server.');
   try{await post(fd);return{ok:true,via:'server',to:box(o.route)}}
   catch(e){console.warn('[Mailer] server send failed:',e.message);return o.noFallback?{ok:false,via:'none',why:e.message}:fallback(o,e.message)}}
+ /* ---- STEP 6: every public form goes to api/form.php, which SAVES it in the database and then e-mails the right mailbox:
+         inquiry (General inquiry tab + Services) -> sales@   vendor -> purchase@   careers -> hr@   feedback -> cc@   newsletter -> info@
+    kind: 'inquiry' | 'vendor' | 'careers' | 'feedback' | 'newsletter'     fields: {fieldName: value}     formEl: the <form> (honeypot + file inputs)
+    Never throws. Resolves {ok:true, already?} or {ok:false, msg:'text that is safe to show', field?}. The visitor's mail app is NOT opened any more. */
+ async function submit(kind,fields,formEl){
+  const fail=(m,f)=>({ok:false,msg:m,field:f});
+  const phone=(typeof SITE!=='undefined'&&SITE.phoneDisplay)||'+91 91046 24488';
+  if(location.protocol==='file:')return fail('This page was opened as a file. Please open the website through its web address to send messages.');
+  const fd=new FormData();
+  fd.append('form',kind);
+  const isFile=k=>!!(formEl&&formEl.elements[k]&&formEl.elements[k].type==='file');
+  Object.keys(fields||{}).forEach(k=>{if(!isFile(k)&&fields[k]!=null)fd.append(k,String(fields[k]))});
+  fd.append('page',location.pathname.split('/').pop()||'index.html');
+  const hp=formEl&&formEl.querySelector('input[name=_hp]');fd.append('hp',hp?hp.value:'');
+  if(formEl)[...formEl.querySelectorAll('input[type=file]')].forEach(i=>{if(i.files[0])fd.append(i.name,i.files[0],i.files[0].name)});
+  let r;
+  try{r=await fetch(S().formApi||'api/form.php',{method:'POST',body:fd,signal:timeout(45000),headers:{'Accept':'application/json'}})}
+  catch(e){return fail('No connection. Please check your internet and try again.')}
+  let j=null;try{j=await r.json()}catch(e){}
+  if(r.ok&&j&&j.ok)return j;
+  console.warn('[Mailer] form not sent:',r.status,j&&j.error);
+  return fail(((j&&j.error)||('We could not send your message right now. Please try again, or call us on '+phone+'.'))+(j&&j.detail?'  [local debug: '+j.detail+']':''),j&&j.field)}
  /* open the visitor's mail app, pre-filled */
  function fallback(o,why){
   const to=box(o.route),cc=S().emails.info,body=lines(o.rows)+(o.form&&[...o.form.querySelectorAll('input[type=file]')].some(i=>i.files[0])?'\n\n(Please attach your file to this e-mail before sending.)':'');
   const href='mailto:'+to+'?'+(cc&&cc!==to?'cc='+encodeURIComponent(cc)+'&':'')+'subject='+encodeURIComponent(o.subject)+'&body='+encodeURIComponent(body.slice(0,1800));
   try{location.href=href}catch(e){}
   return{ok:false,via:'mailto',to,why}}
- return{send,routeFor,box,lines,whatsapp:(text)=>'https://wa.me/'+S().whatsapp+'?text='+encodeURIComponent(text)}})();
+ return{send,submit,routeFor,box,lines,whatsapp:(text)=>'https://wa.me/'+S().whatsapp+'?text='+encodeURIComponent(text)}})();

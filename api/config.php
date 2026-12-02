@@ -55,7 +55,8 @@ return [
    ========================================================================== */
 return [
   'site_name' => 'Furniworld',
-  'site_url'  => 'https://furniworld.co.in',
+  'site_url' => 'http://localhost/NnD_Coders/Furniworld-FInal', // Local Environment
+  // 'site_url'  => 'https://furniworld.co.in', // Production Environment
 
   /* The five company mailboxes. info@ is the MAIN mailbox and gets a copy of every message. */
   'boxes' => [

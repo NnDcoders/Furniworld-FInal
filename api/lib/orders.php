@@ -1,0 +1,373 @@
+<?php
+/* ==========================================================================
+   Furniworld — STEP 5: orders & checkout, all decided on the SERVER.
+   The browser only sends WHAT the visitor chose (product ids, quantities, option labels) and WHO they are.
+   Prices, discounts, shipping, tax, stock and the order number are all worked out here, inside one transaction.
+
+     fw_place_order($body, $ip)      validate -> lock stock -> price -> save customer/order/items -> returns the order
+     fw_order_send_mails($order)     confirmation to the sales mailbox + to the customer (call AFTER the response is sent)
+     fw_orders() / fw_customers()    read-only lists for the admin panel
+   ========================================================================== */
+declare(strict_types=1);
+require_once __DIR__ . '/validate.php';
+require_once __DIR__ . '/catalog.php';
+require_once __DIR__ . '/options.php';
+
+if (PHP_SAPI !== 'cli' && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE__) { http_response_code(403); exit; }
+
+const FW_ORDER_MAX_PER_IP_HOUR   = 8;     // orders from one IP address in an hour
+const FW_ORDER_MAX_PER_EMAIL_DAY = 10;    // orders for one e-mail address in a day
+const FW_ORDER_MAX_LINES         = 30;    // different items in one order
+
+/** A problem the visitor can understand: wrong stock, price changed, too many orders ... ($http = status, $code = machine name) */
+class FwOrderProblem extends Exception {
+  public $http; public $codeName; public $extra;
+  public function __construct(string $message, int $http = 409, string $codeName = 'changed', array $extra = []) {
+    parent::__construct($message); $this->http = $http; $this->codeName = $codeName; $this->extra = $extra;
+  }
+}
+
+/* ------------------------------------------------------------------ small helpers */
+/** ₹1,25,000 (Indian digit grouping) */
+function fw_money($n): string {
+  $v = (int)round((float)$n); $neg = $v < 0; $s = (string)abs($v);
+  if (strlen($s) > 3) {
+    $rest = substr($s, 0, -3); $last = substr($s, -3);
+    $rest = (string)preg_replace('/\B(?=(\d{2})+(?!\d))/', ',', $rest);
+    $s = $rest . ',' . $last;
+  }
+  return ($neg ? '-' : '') . '₹' . $s;
+}
+function fw_dec($v): string { return number_format((float)$v, 2, '.', ''); }
+
+/* ------------------------------------------------------------------ input validation */
+/** the same rules as the checkout form in the browser (js/ui.js F.check), now enforced on the server */
+function fw_order_customer($in): array {
+  if (!is_array($in)) throw new FwInvalid('Customer details are missing', 'customer');
+  $name = (string)fw_text($in, 'name', 'Name', 80, true);
+  if (fw_strlen($name) < 2) throw new FwInvalid('Enter your full name', 'name');
+
+  $rawPhone = (string)fw_text($in, 'phone', 'Phone', 20, true);
+  $compact  = (string)preg_replace('/[\s-]+/', '', $rawPhone);
+  if (!preg_match('/^(?:\+?91)?([6-9][0-9]{9})$/', $compact, $m)) throw new FwInvalid('Enter a valid 10-digit Indian mobile number', 'phone');
+
+  $email = (string)fw_email_in($in, 'email', 'Email', true);
+  if (strlen($email) > 120) throw new FwInvalid('Email is too long (maximum 120 characters)', 'email');
+
+  $pin = (string)fw_text($in, 'pincode', 'Pincode', 6, true);
+  if (!preg_match('/^[0-9]{6}$/', $pin)) throw new FwInvalid('Pincode must be 6 digits', 'pincode');
+
+  return [
+    'name'     => $name,
+    'phone'    => $m[1],
+    'email'    => $email,
+    'address1' => (string)fw_text($in, 'address1', 'Address line 1', 150, true),
+    'address2' => (string)(fw_text($in, 'address2', 'Address line 2', 150) ?? ''),
+    'landmark' => (string)(fw_text($in, 'landmark', 'Landmark', 100) ?? ''),
+    'area'     => (string)fw_text($in, 'area', 'Area', 100, true),
+    'pincode'  => $pin,
+    'city'     => (string)fw_text($in, 'city', 'City', 80, true),
+    'state'    => (string)fw_text($in, 'state', 'State', 60, true),
+  ];
+}
+
+/** cart lines from the browser -> clean [ ['id','qty','sel','size','note'], ... ]  (NO prices are read from the browser) */
+function fw_order_items($raw): array {
+  if (!is_array($raw) || !$raw) throw new FwInvalid('Your cart is empty', 'items');
+  if (count($raw) > FW_ORDER_MAX_LINES) throw new FwInvalid('Too many different items in one order (maximum ' . FW_ORDER_MAX_LINES . '). Please place two orders', 'items');
+  $out = [];
+  foreach (array_values($raw) as $it) {
+    if (!is_array($it)) throw new FwInvalid('Your cart could not be read. Please refresh the page and try again', 'items');
+    $id = $it['id'] ?? null;
+    if (is_string($id) && ctype_digit($id)) $id = (int)$id;
+    if (!is_int($id) || $id < 1) throw new FwInvalid('Your cart contains an unknown product. Please refresh the page', 'items');
+    $qty = $it['qty'] ?? null;
+    if (is_string($qty) && ctype_digit($qty)) $qty = (int)$qty;
+    if (!is_int($qty) || $qty < 1 || $qty > 99) throw new FwInvalid('Quantity must be between 1 and 99', 'items');
+
+    $sel = $it['sel'] ?? [];
+    if (!is_array($sel) || count($sel) > 25) throw new FwInvalid('Your cart options could not be read. Please refresh the page', 'items');
+    $clean = [];
+    foreach ($sel as $k => $v) {
+      $k = (string)$k;
+      if (!is_string($v) || fw_strlen($k) > 200 || fw_strlen($v) > 200) throw new FwInvalid('Your cart options could not be read. Please refresh the page', 'items');
+      $clean[$k] = $v;
+    }
+
+    $size = $it['size'] ?? null;
+    if ($size !== null) {
+      if (!is_array($size)) throw new FwInvalid('Enter a valid custom size', 'items');
+      $sz = [];
+      foreach (['l', 'w', 'h'] as $d) {
+        $v = $size[$d] ?? null;
+        if (is_string($v)) $v = trim($v);
+        if (!is_numeric($v) || (float)$v <= 0 || (float)$v > 2000) throw new FwInvalid('Enter a valid custom size (length, width and height in cm)', 'items');
+        $sz[$d] = (float)$v;
+      }
+      $size = $sz;
+    }
+    $out[] = ['id' => $id, 'qty' => $qty, 'sel' => $clean, 'size' => $size, 'note' => (string)(fw_text($it, 'note', 'Note', 300) ?? '')];
+  }
+  return $out;
+}
+
+/** ORD + yymmdd + 4 random digits, e.g. FW2612024817 (random on purpose: sequential numbers would tell competitors your volume) */
+function fw_order_code(): string { return 'FW' . date('ymd') . str_pad((string)random_int(0, 9999), 4, '0', STR_PAD_LEFT); }
+
+/* ------------------------------------------------------------------ placing an order */
+/**
+ * @param array $body  decoded JSON from the browser: requestId, customer{}, items[], expectTotal
+ * @return array       the saved order (see fw_order_load) + 'duplicate' => true when this exact request was already saved
+ * @throws FwInvalid (422)  FwOrderProblem (409/429)
+ */
+function fw_place_order(array $body, string $ip): array {
+  $rid = $body['requestId'] ?? '';
+  if (!is_string($rid) || !preg_match('/^[a-f0-9]{32}$/', $rid)) throw new FwInvalid('Your checkout session is not valid. Please refresh the page', 'requestId');
+  $customer = fw_order_customer($body['customer'] ?? null);
+  $items    = fw_order_items($body['items'] ?? null);
+  $expect   = (isset($body['expectTotal']) && (is_int($body['expectTotal']) || is_float($body['expectTotal']))) ? (float)$body['expectTotal'] : null;
+
+  /* the same checkout request again (double click, retry after a slow network): return the order that already exists */
+  $dup = db_val('SELECT id FROM orders WHERE request_id = ?', [$rid]);
+  if ($dup !== null) { $o = fw_order_load((int)$dup); $o['duplicate'] = true; return $o; }
+
+  /* abuse limits (counted from saved orders) */
+  if ((int)db_val('SELECT COUNT(*) FROM orders WHERE ip = ? AND created_at > (NOW() - INTERVAL 1 HOUR)', [$ip]) >= FW_ORDER_MAX_PER_IP_HOUR)
+    throw new FwOrderProblem('Too many orders from this connection. Please call us on +91 91046 24488 to place more orders', 429, 'rate');
+  if ((int)db_val('SELECT COUNT(*) FROM orders WHERE customer_email = ? AND created_at > (NOW() - INTERVAL 1 DAY)', [$customer['email']]) >= FW_ORDER_MAX_PER_EMAIL_DAY)
+    throw new FwOrderProblem('Too many orders for this email address today. Please call us on +91 91046 24488', 429, 'rate');
+
+  try {
+    $orderId = db_transaction(function () use ($customer, $items, $expect, $rid, $ip): int {
+      /* 1. lock the products being bought (always in id order, so two shoppers can never deadlock) */
+      $ids = array_values(array_unique(array_column($items, 'id'))); sort($ids);
+      $ph  = db_placeholders(count($ids));
+      $prods = [];
+      foreach (db_all("SELECT id, name, price, discount_price, quantity, status, category_id FROM products WHERE id IN ($ph) ORDER BY id FOR UPDATE", $ids) as $r) $prods[(int)$r['id']] = $r;
+
+      $want = [];
+      foreach ($items as $it) $want[$it['id']] = ($want[$it['id']] ?? 0) + $it['qty'];
+      foreach ($ids as $pid) {
+        if (!isset($prods[$pid]) || $prods[$pid]['status'] !== 'Active')
+          throw new FwOrderProblem('An item in your cart is no longer available. Please review your cart', 409, 'changed');
+        $have = (int)$prods[$pid]['quantity'];
+        if ($want[$pid] > $have) {
+          $nm = (string)$prods[$pid]['name'];
+          throw new FwOrderProblem($have <= 0 ? "\"$nm\" is out of stock" : "Only $have of \"$nm\" left in stock", 409, 'stock');
+        }
+      }
+
+      /* 2. the data the price depends on */
+      $catIds = array_values(array_unique(array_map(function ($p) { return (int)$p['category_id']; }, $prods)));
+      $cats = [];
+      foreach (db_all('SELECT id, name, image FROM categories WHERE id IN (' . db_placeholders(count($catIds)) . ')', $catIds) as $r) $cats[(int)$r['id']] = $r;
+      $imgs = [];
+      foreach (db_all("SELECT product_id, path FROM product_images WHERE product_id IN ($ph) ORDER BY product_id, sort_order, id", $ids) as $r)
+        if (!isset($imgs[(int)$r['product_id']])) $imgs[(int)$r['product_id']] = (string)$r['path'];
+      $optRows = fw_group(db_all("SELECT product_id, option_name, choices, price_addons FROM product_options WHERE product_id IN ($ph) ORDER BY product_id, id", $ids), 'product_id');
+
+      $S = [];
+      foreach (db_all("SELECT setting_key, setting_val FROM site_settings WHERE setting_key IN ('shippingFlat','freeShippingAbove','taxPercent')") as $r) $S[$r['setting_key']] = (float)$r['setting_val'];
+      /* identical to Shop.totals() in js/store.js, including its "0 means use the default" behaviour */
+      $freeAbove = !empty($S['freeShippingAbove']) ? $S['freeShippingAbove'] : 50000.0;
+      $flat      = !empty($S['shippingFlat'])      ? $S['shippingFlat']      : 1500.0;
+      $taxPct    = !empty($S['taxPercent'])        ? $S['taxPercent']        : 18.0;
+
+      /* 3. price every line */
+      $lines = []; $sub = 0.0; $tot = 0.0;
+      foreach ($items as $it) {
+        $p    = $prods[$it['id']];
+        $name = (string)$p['name'];
+        $price = (float)$p['price'];
+        $disc  = $p['discount_price'] === null ? 0.0 : (float)$p['discount_price'];
+        $base  = fw_opt_base($price, $disc);
+        $cat   = (string)($cats[(int)$p['category_id']]['name'] ?? '');
+        $cfg   = fw_opt_config(fw_options_text($optRows[$it['id']] ?? []), $name, $cat);
+        $res   = fw_opt_resolve($cfg, $base, $it['sel'], $it['size'], $name);
+        $unitSale = $base + $res['extra'];
+        $unitMrp  = $price + $res['extra'];
+        $sub += $unitMrp * $it['qty'];
+        $tot += $unitSale * $it['qty'];
+        $img = $imgs[$it['id']] ?? (string)($cats[(int)$p['category_id']]['image'] ?? '');
+        $lines[] = ['pid' => $it['id'], 'name' => $name, 'image' => $img, 'qty' => $it['qty'], 'mrp' => $unitMrp, 'sale' => $unitSale,
+                    'options' => $res['text'], 'size' => $res['sizeText'], 'note' => $it['note']];
+      }
+      $ship  = $tot >= $freeAbove ? 0.0 : $flat;
+      $total = $tot + $ship;
+      $tax   = floor($tot * $taxPct / (100 + $taxPct) + 0.5);
+
+      /* the visitor saw a total on screen: if the real one is different (price or option changed meanwhile), stop and tell them */
+      if ($expect !== null && abs($expect - $total) > 0.5)
+        throw new FwOrderProblem('Some prices have changed since you added these items. Please review your cart', 409, 'changed', ['total' => $total]);
+
+      /* 4. customer (same phone or same e-mail = same customer; the order keeps its own copy of the details anyway) */
+      $c = $customer;
+      $cust = db_row('SELECT id FROM customers WHERE phone = ? OR email = ? ORDER BY id LIMIT 1', [$c['phone'], $c['email']]);
+      $vals = [$c['name'], $c['phone'], $c['email'], $c['address1'], $c['address2'], $c['landmark'], $c['area'], $c['pincode'], $c['city'], $c['state']];
+      if ($cust) {
+        $cid = (int)$cust['id'];
+        db_exec('UPDATE customers SET name=?, phone=?, email=?, address1=?, address2=?, landmark=?, area=?, pincode=?, city=?, state=? WHERE id=?', array_merge($vals, [$cid]));
+      } else {
+        db_exec('INSERT INTO customers (name, phone, email, address1, address2, landmark, area, pincode, city, state) VALUES (?,?,?,?,?,?,?,?,?,?)', $vals);
+        $cid = db_insert_id();
+      }
+
+      /* 5. the order (a rare order-number clash just draws another number) */
+      $oid = 0;
+      for ($try = 0; $try < 6 && $oid === 0; $try++) {
+        try {
+          db_exec('INSERT INTO orders (order_code, request_id, customer_id, customer_name, customer_phone, customer_email, customer_address1, customer_address2, customer_landmark,
+                                       customer_area, customer_pincode, customer_city, customer_state, subtotal, discount, shipping, total, tax, ip)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+            array_merge([fw_order_code(), $rid, $cid], $vals, [fw_dec($sub), fw_dec($sub - $tot), fw_dec($ship), fw_dec($total), fw_dec($tax), $ip]));
+          $oid = db_insert_id();
+        } catch (PDOException $e) {
+          if (!db_is_duplicate($e)) throw $e;
+          if (strpos((string)($e->errorInfo[2] ?? ''), 'uq_orders_request') !== false) throw $e;   // same checkout sent twice at once: handled below
+        }
+      }
+      if ($oid === 0) throw new RuntimeException('Could not allocate an order number');
+
+      /* 6. the items (a snapshot of name, picture and price) and the stock */
+      foreach ($lines as $l) {
+        db_exec('INSERT INTO order_items (order_id, product_id, product_name, product_image, qty, mrp, sale_price, options_text, custom_size, note) VALUES (?,?,?,?,?,?,?,?,?,?)',
+          [$oid, $l['pid'], $l['name'], $l['image'], $l['qty'], fw_dec($l['mrp']), fw_dec($l['sale']), $l['options'], $l['size'], $l['note']]);
+      }
+      foreach ($want as $pid => $q) {
+        if (db_exec('UPDATE products SET quantity = quantity - ? WHERE id = ? AND quantity >= ?', [$q, $pid, $q]) !== 1)
+          throw new FwOrderProblem('An item in your cart just went out of stock. Please review your cart', 409, 'stock');
+      }
+      return $oid;
+    });
+  } catch (PDOException $e) {
+    if (db_is_duplicate($e)) {                       // the identical request won the race: give back ITS order
+      $dup = db_val('SELECT id FROM orders WHERE request_id = ?', [$rid]);
+      if ($dup !== null) { $o = fw_order_load((int)$dup); $o['duplicate'] = true; return $o; }
+    }
+    throw $e;
+  }
+
+  $order = fw_order_load($orderId);
+  $order['duplicate'] = false;
+  audit(null, 'order_placed', 'orders', $orderId, ['code' => $order['orderId'], 'total' => $order['total'], 'items' => count($order['items'])]);
+  return $order;
+}
+
+/** one saved order in the shape the checkout, the e-mails and the confirmation page use */
+function fw_order_load(int $id): array {
+  $o = db_row('SELECT * FROM orders WHERE id = ?', [$id]);
+  if (!$o) throw new FwNotFound('Order not found');
+  $items = [];
+  foreach (db_all('SELECT product_name, qty, mrp, sale_price, options_text, custom_size, note FROM order_items WHERE order_id = ? ORDER BY id', [$id]) as $r) {
+    $items[] = ['name' => $r['product_name'], 'qty' => (int)$r['qty'], 'options' => $r['options_text'], 'note' => $r['note'],
+                'unitMrp' => fw_num($r['mrp']), 'unitSale' => fw_num($r['sale_price']), 'line' => fw_num((float)$r['sale_price'] * (int)$r['qty'])];
+  }
+  return [
+    'id' => (int)$o['id'], 'orderId' => $o['order_code'],
+    'subtotal' => fw_num($o['subtotal']), 'discount' => fw_num($o['discount']), 'shipping' => fw_num($o['shipping']),
+    'total' => fw_num($o['total']), 'tax' => fw_num($o['tax']),
+    'customer' => ['name' => (string)$o['customer_name'], 'phone' => (string)$o['customer_phone'], 'email' => (string)$o['customer_email'], 'address1' => (string)$o['customer_address1'],
+                   'address2' => (string)$o['customer_address2'], 'landmark' => (string)$o['customer_landmark'], 'area' => (string)$o['customer_area'],
+                   'pincode' => (string)$o['customer_pincode'], 'city' => (string)$o['customer_city'], 'state' => (string)$o['customer_state']],
+    'items' => $items,
+  ];
+}
+
+/* ------------------------------------------------------------------ e-mails */
+/**
+ * Sales mailbox (+ info@) gets the order; the customer gets a confirmation. Built only from saved data, never from the browser.
+ * Returns true when the sales copy went out. Never throws: the order is already saved.
+ */
+function fw_order_send_mails(array $o): bool {
+  $ok = false;
+  try {
+    require_once __DIR__ . '/mail.php';
+    $cfg = require __DIR__ . '/../config.php';
+    $c = $o['customer'];
+    $addr = implode(', ', array_filter([$c['address1'], $c['address2'], $c['landmark'], $c['area'], $c['city'], $c['state'], $c['pincode']], function ($x) { return $x !== ''; }));
+
+    $rows = [['Order ID', $o['orderId']], ['Payment', 'Cash on Delivery (pay on delivery)'], ['Customer', $c['name']], ['Phone', $c['phone']], ['Email', $c['email']], ['Delivery address', $addr]];
+    foreach ($o['items'] as $i => $it) {
+      $v = $it['name'] . ' × ' . $it['qty'] . ' — ' . fw_money($it['line']);
+      if ($it['options'] !== '') $v .= "\nOptions: " . $it['options'];
+      if ($it['note'] !== '')    $v .= "\nNote: " . $it['note'];
+      $rows[] = ['Item ' . ($i + 1), $v];
+    }
+    $rows[] = ['Shipping', $o['shipping'] > 0 ? fw_money($o['shipping']) : 'Free'];
+    $rows[] = ['Total to collect', fw_money($o['total'])];
+
+    $text = ''; 
+    $h = function (string $s): string { return htmlspecialchars($s, ENT_QUOTES, 'UTF-8'); };
+    $table = '<table cellpadding="0" cellspacing="0" style="width:100%;border-collapse:collapse;font-size:14px">';
+    foreach ($rows as [$l, $v]) {
+      $text .= $l . ': ' . $v . "\n";
+      $table .= '<tr><td style="padding:7px 12px 7px 0;color:#5b6785;vertical-align:top;white-space:nowrap;border-bottom:1px solid #eef1f8">' . $h($l) . '</td>'
+              . '<td style="padding:7px 0;border-bottom:1px solid #eef1f8">' . nl2br($h($v)) . '</td></tr>';
+    }
+    $table .= '</table>';
+    $wrap = function (string $title, string $inner) use ($h): string {
+      return '<div style="font-family:Arial,Helvetica,sans-serif;color:#0b1b4d;max-width:640px;margin:auto;border:1px solid #e3e8f3;border-radius:10px;overflow:hidden">'
+           . '<div style="background:#0b1b4d;color:#fff;padding:16px 22px;font-size:18px"><b style="color:#e6b54a">Furni</b>world &nbsp;<span style="font-size:12px;opacity:.7">The Craft of Luxurious Living</span></div>'
+           . '<div style="padding:20px 22px"><h2 style="margin:0 0 14px;font-size:17px">' . $h($title) . '</h2>' . $inner . '</div></div>';
+    };
+
+    $info = (string)$cfg['boxes']['info']; $sales = (string)$cfg['boxes'][$cfg['routes']['checkout'] ?? 'sales'];
+    $cc = $sales !== $info ? [$info] : [];
+    $subject = '[' . $cfg['site_name'] . '] New COD order ' . $o['orderId'] . ' — ' . $c['name'] . ' — ' . fw_money($o['total']);
+    fwm_deliver($cfg, $sales, $cc, $subject, $text . "\n-- \nPlaced on the website · IP stored with the order\n", $wrap('New COD order ' . $o['orderId'], $table), [], $c['email'], $c['name']);
+    $ok = true;
+
+    /* customer confirmation: only ever to the address they typed for THIS order, best effort */
+    try {
+      $intro = 'Thank you for your order with Furniworld. Your order is confirmed and payment will be collected in cash on delivery. Our team will call you shortly to confirm size, finish and delivery date.';
+      $ctext = 'Dear ' . $c['name'] . ",\n\n" . $intro . "\n\n" . $text . "\nFor any help, call/WhatsApp +91 91046 24488 / +91 87807 07606 or write to " . $info . ".\n\nThank you for choosing Furniworld.\n";
+      $chtml = '<p style="font-family:Arial,sans-serif;color:#0b1b4d">Dear ' . $h($c['name']) . ',</p><p style="font-family:Arial,sans-serif;color:#0b1b4d">' . $h($intro) . '</p>'
+             . $wrap('Order ' . $o['orderId'] . ' received', $table)
+             . '<p style="font-family:Arial,sans-serif;color:#0b1b4d;font-size:13px">Questions? Call / WhatsApp <b>+91 91046 24488</b> / <b>+91 87807 07606</b> or write to ' . $h($info) . '.</p>';
+      fwm_deliver($cfg, $c['email'], [], '[' . $cfg['site_name'] . '] Order ' . $o['orderId'] . ' received', $ctext, $chtml, [], $info, (string)$cfg['site_name']);
+    } catch (Throwable $e) { error_log('[furniworld order mail] customer copy failed: ' . $e->getMessage()); }
+  } catch (Throwable $e) {
+    error_log('[furniworld order mail] ' . $o['orderId'] . ': ' . $e->getMessage());
+  }
+  if (!$ok) audit(null, 'order_mail_failed', 'orders', (int)$o['id'], ['code' => $o['orderId']]);
+  return $ok;
+}
+
+/* ------------------------------------------------------------------ admin: read-only lists */
+/** every order in the shape js/admin.js expects (orders screen, dashboard, customers' order counts) */
+function fw_orders(): array {
+  $rows = db_all('SELECT o.*, UNIX_TIMESTAMP(o.created_at) AS ts FROM orders o ORDER BY o.id DESC');
+  if (!$rows) return [];
+  $items = fw_group(db_all('SELECT order_id, product_id, product_name, product_image, qty, mrp, sale_price, options_text, note FROM order_items ORDER BY order_id, id'), 'order_id');
+  $out = [];
+  foreach ($rows as $o) {
+    $products = [];
+    foreach ($items[(int)$o['id']] ?? [] as $it) {
+      $products[] = ['id' => $it['product_id'] === null ? '' : (string)$it['product_id'], 'name' => $it['product_name'], 'image' => (string)$it['product_image'],
+                     'qty' => (int)$it['qty'], 'price' => fw_num($it['mrp']), 'salePrice' => fw_num($it['sale_price']),
+                     'options' => (string)$it['options_text'], 'note' => (string)$it['note']];
+    }
+    $out[] = [
+      'id' => (string)$o['id'], 'orderId' => $o['order_code'],
+      'customer' => ['id' => $o['customer_id'] === null ? '' : (string)$o['customer_id'], 'name' => (string)$o['customer_name'], 'phone' => (string)$o['customer_phone'],
+                     'email' => (string)$o['customer_email'], 'address1' => (string)$o['customer_address1'], 'address2' => (string)$o['customer_address2'],
+                     'landmark' => (string)$o['customer_landmark'], 'area' => (string)$o['customer_area'], 'pincode' => (string)$o['customer_pincode'],
+                     'city' => (string)$o['customer_city'], 'state' => (string)$o['customer_state']],
+      'products' => $products,
+      'subtotal' => fw_num($o['subtotal']), 'discount' => fw_num($o['discount']), 'shipping' => fw_num($o['shipping']), 'total' => fw_num($o['total']),
+      'paymentMethod' => $o['payment_method'] === 'cod' ? 'Cash on Delivery' : (string)$o['payment_method'],   // the table stores the short code 'cod'
+      'paymentStatus' => $o['payment_status'], 'orderStatus' => $o['order_status'],
+      'createdAt' => fw_iso($o['ts']),
+    ];
+  }
+  return $out;
+}
+
+function fw_customers(): array {
+  $out = [];
+  foreach (db_all('SELECT *, UNIX_TIMESTAMP(created_at) AS ts FROM customers ORDER BY id DESC') as $c) {
+    $out[] = ['id' => (string)$c['id'], 'name' => (string)$c['name'], 'phone' => (string)$c['phone'], 'email' => (string)$c['email'], 'address1' => (string)$c['address1'], 'address2' => (string)$c['address2'],
+              'landmark' => (string)$c['landmark'], 'area' => (string)$c['area'], 'pincode' => (string)$c['pincode'], 'city' => (string)$c['city'], 'state' => (string)$c['state'], 'createdAt' => fw_iso($c['ts'])];
+  }
+  return $out;
+}
