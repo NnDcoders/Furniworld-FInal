@@ -1030,7 +1030,7 @@ const CFG = {
       { l: 'Customer', r: o => esc(o.customer.name) },
       { l: 'Items', r: o => o.products.reduce((a, p) => a + p.qty, 0) },
       { l: 'Total', r: o => money(o.total) },
-      { l: 'Payment', r: o => esc(o.paymentMethod) + '<br>' + pill(o.paymentStatus) },
+      { l: 'Payment', r: o => esc(o.paymentMethod) + '<br>' + A.stSel('orders', 'paymentStatus', ['Pending', 'Paid', 'Cancelled'])(o) },
       { l: 'Status', r: A.stSel('orders', 'orderStatus', OS) },
       { l: 'Date', r: o => fdate(o.createdAt) }
     ],

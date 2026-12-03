@@ -13,6 +13,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/validate.php';
 require_once __DIR__ . '/options.php';
 require_once __DIR__ . '/catalog.php';
+require_once __DIR__ . '/orders.php';
 
 if (PHP_SAPI !== 'cli' && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE__) { http_response_code(403); exit; }
 
@@ -25,7 +26,7 @@ const FW_REFRESH = [
   'categories' => ['categories', 'products'],
   'products'   => ['products', 'projects'],
   'services'   => ['services'], 'projects' => ['projects'], 'gallery' => ['gallery'], 'team' => ['team'],
-  'feedback'   => ['feedback'], 'settings' => ['settings'], 'content' => ['content'],
+  'feedback'   => ['feedback'], 'orders' => ['orders'], 'settings' => ['settings'], 'content' => ['content'],
 ];
 
 /* ------------------------------------------------------------------ small tools */
@@ -445,12 +446,13 @@ function fw_write(string $op, string $coll, ?int $id, $data, array $admin): arra
   $isObj = in_array($coll, ['settings', 'content'], true);
   if ($isObj && $op !== 'save') throw new FwInvalid('This section is saved as a whole');
   if (!$isObj && !in_array($op, ['create', 'update', 'delete'], true)) throw new FwInvalid('Unknown action');
+  if ($coll === 'orders' && $op !== 'update') throw new FwInvalid('Orders can only be updated (status / payment) from the admin panel');
   if (in_array($op, ['update', 'delete'], true) && $id === null) throw new FwInvalid('Missing record id');
   if ($op !== 'delete' && !$isObj && !is_array($data)) throw new FwInvalid('Invalid data');
   if ($coll === 'settings' && !is_array($data)) throw new FwInvalid('Invalid data');
 
   $savers  = ['categories' => 'fw_save_category', 'products' => 'fw_save_product', 'services' => 'fw_save_service', 'projects' => 'fw_save_project',
-              'gallery' => 'fw_save_gallery', 'team' => 'fw_save_team', 'feedback' => 'fw_save_feedback'];
+              'gallery' => 'fw_save_gallery', 'team' => 'fw_save_team', 'feedback' => 'fw_save_feedback', 'orders' => 'fw_save_order'];
   $deleters = ['categories' => 'fw_delete_category', 'products' => 'fw_delete_product', 'services' => 'fw_delete_service', 'projects' => 'fw_delete_project',
                'gallery' => 'fw_delete_gallery', 'team' => 'fw_delete_team', 'feedback' => 'fw_delete_feedback'];
 
@@ -479,6 +481,7 @@ function fw_load_for_admin(string $name, array $admin) {
     case 'gallery':    return fw_gallery();
     case 'team':       return fw_team();
     case 'feedback':   return fw_feedback(true);
+    case 'orders':     return fw_orders();
     case 'content':    return fw_content();
     case 'settings':   $s = fw_settings(true); if (empty($s->adminName)) $s->adminName = $admin['name']; return $s;
   }

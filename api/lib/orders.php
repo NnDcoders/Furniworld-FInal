@@ -332,6 +332,24 @@ function fw_order_send_mails(array $o): bool {
   return $ok;
 }
 
+/* ==================================================================== admin: change an order's status / payment status */
+const FW_ORDER_STATUS   = ['Pending', 'Confirmed', 'Processing', 'Shipped', 'Delivered', 'Cancelled'];
+const FW_PAYMENT_STATUS = ['Pending', 'Paid', 'Cancelled'];
+
+/** Admin changes an order. Partial update: only orderStatus and/or paymentStatus are accepted; the order itself never changes. */
+function fw_save_order(?int $id, array $d): int {
+  if ($id === null) throw new FwInvalid('Orders are placed by customers at checkout and cannot be created here');
+  fw_must_exist('orders', $id, 'This order');
+  $cols = [];
+  $status  = fw_enum_in($d, 'orderStatus', 'Order status', FW_ORDER_STATUS);
+  $payment = fw_enum_in($d, 'paymentStatus', 'Payment status', FW_PAYMENT_STATUS);
+  if ($status !== null)  $cols['order_status'] = $status;
+  if ($payment !== null) $cols['payment_status'] = $payment;
+  if (!$cols) throw new FwInvalid('Nothing to change');
+  fw_update('orders', $id, $cols);
+  return $id;
+}
+
 /* ------------------------------------------------------------------ admin: read-only lists */
 /** every order in the shape js/admin.js expects (orders screen, dashboard, customers' order counts) */
 function fw_orders(): array {
