@@ -203,3 +203,14 @@ function fw_colors_in(array $d, string $k): ?array {
 function fw_is_local(): bool { $ip = (string)($_SERVER['REMOTE_ADDR'] ?? ''); return $ip === '127.0.0.1' || $ip === '::1'; }
 /** the exception as one readable line (only ever sent to a local browser) */
 function fw_debug_line(Throwable $e): string { return get_class($e) . ': ' . $e->getMessage() . ' (' . basename($e->getFile()) . ':' . $e->getLine() . ')'; }
+
+/**
+ * The site configuration: api/config.php (safe to commit) overlaid with api/config.local.php if it exists.
+ * Put the SMTP password ONLY in config.local.php: that file is git-ignored and blocked from the web.
+ */
+function fw_load_config(): array {
+  $c = require __DIR__ . '/../config.php';
+  $local = __DIR__ . '/../config.local.php';
+  if (is_file($local)) { $l = require $local; if (is_array($l)) $c = array_replace_recursive($c, $l); }
+  return $c;
+}

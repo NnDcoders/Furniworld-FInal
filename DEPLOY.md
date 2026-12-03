@@ -47,3 +47,12 @@ Until these are filled, the pages load with no data (empty shop, empty admin tab
 5. **Spam protection:** hidden honeypot field + `rate_limit` submissions per IP per 10 minutes (`config.php`).
 6. **E-mail needs a working mail setup** (SMTP in `config.php`). If e-mail fails the submission is still saved, the error is written to the PHP error log, and it appears in the admin panel.
 7. `api/send-mail.php` is no longer used by any page. It will be removed in Step 8.
+
+## Mail — SMTP with PHPMailer (GlobeHost / Stackmail)
+
+1. **PHPMailer files:** download the release ZIP from github.com/PHPMailer/PHPMailer/releases and copy `src/Exception.php`, `src/PHPMailer.php`, `src/SMTP.php` into `api/lib/phpmailer/src/` (see the README.txt there). Without them the site uses its built-in SMTP sender.
+2. **Password file:** copy `api/config.local.example.php` to `api/config.local.php` and put the `info@furniworld.co.in` mailbox password in it. This file is git-ignored and blocked from the web. Server: `smtp.stackmail.com`, port 465, `ssl` (or port 587, `tls`).
+3. **Database:** run `database/step6b-mail-log.sql` (creates `mail_log`: one row per e-mail, sent or failed + reason; also needed for the automatic "we received your message" replies).
+4. **Test:** `php tests/send-test-mail.php your-address@gmail.com` prints the whole conversation with the mail server.
+5. **DNS (GlobeHost panel):** SPF must include `spf.stackmail.com` (it does). Enable DKIM for furniworld.co.in (selector `s1`). A DMARC record with policy `none` is recommended. If you ever send through another provider (for example Brevo), add that provider to SPF as well.
+6. **Who gets what:** team mails go to the mailboxes in `routes` (see Step 6). Visitors get a short automatic reply (inquiry, vendor, careers, feedback, newsletter) and customers get the order confirmation. Replies to automatic mails go to the team mailbox. Check failures in the `mail_log` table (`status = 'failed'`).

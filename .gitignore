@@ -5,3 +5,6 @@ assets/uploads/
 # private uploads from the careers / vendor forms must never be committed
 storage/applications/*
 !storage/applications/.gitkeep
+
+# private mail password (copy api/config.local.example.php to api/config.local.php and fill it in)
+api/config.local.php

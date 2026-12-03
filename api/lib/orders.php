@@ -282,7 +282,7 @@ function fw_order_send_mails(array $o): bool {
   $ok = false;
   try {
     require_once __DIR__ . '/mail.php';
-    $cfg = require __DIR__ . '/../config.php';
+    $cfg = fw_load_config();
     $c = $o['customer'];
     $addr = implode(', ', array_filter([$c['address1'], $c['address2'], $c['landmark'], $c['area'], $c['city'], $c['state'], $c['pincode']], function ($x) { return $x !== ''; }));
 
@@ -314,8 +314,7 @@ function fw_order_send_mails(array $o): bool {
     $info = (string)$cfg['boxes']['info']; $sales = (string)$cfg['boxes'][$cfg['routes']['checkout'] ?? 'sales'];
     $cc = $sales !== $info ? [$info] : [];
     $subject = '[' . $cfg['site_name'] . '] New COD order ' . $o['orderId'] . ' — ' . $c['name'] . ' — ' . fw_money($o['total']);
-    fwm_deliver($cfg, $sales, $cc, $subject, $text . "\n-- \nPlaced on the website · IP stored with the order\n", $wrap('New COD order ' . $o['orderId'], $table), [], $c['email'], $c['name']);
-    $ok = true;
+    $ok = fwm_send_logged($cfg, 'order_team', (int)$o['id'], $sales, $cc, $subject, $text . "\n-- \nPlaced on the website · IP stored with the order\n", $wrap('New COD order ' . $o['orderId'], $table), [], $c['email'], $c['name']);
 
     /* customer confirmation: only ever to the address they typed for THIS order, best effort */
     try {
@@ -324,7 +323,7 @@ function fw_order_send_mails(array $o): bool {
       $chtml = '<p style="font-family:Arial,sans-serif;color:#0b1b4d">Dear ' . $h($c['name']) . ',</p><p style="font-family:Arial,sans-serif;color:#0b1b4d">' . $h($intro) . '</p>'
              . $wrap('Order ' . $o['orderId'] . ' received', $table)
              . '<p style="font-family:Arial,sans-serif;color:#0b1b4d;font-size:13px">Questions? Call / WhatsApp <b>+91 91046 24488</b> / <b>+91 87807 07606</b> or write to ' . $h($info) . '.</p>';
-      fwm_deliver($cfg, $c['email'], [], '[' . $cfg['site_name'] . '] Order ' . $o['orderId'] . ' received', $ctext, $chtml, [], $info, (string)$cfg['site_name']);
+      fwm_send_logged($cfg, 'order_customer', (int)$o['id'], $c['email'], [], '[' . $cfg['site_name'] . '] Order ' . $o['orderId'] . ' received', $ctext, $chtml, [], $info, (string)$cfg['site_name']);
     } catch (Throwable $e) { error_log('[furniworld order mail] customer copy failed: ' . $e->getMessage()); }
   } catch (Throwable $e) {
     error_log('[furniworld order mail] ' . $o['orderId'] . ': ' . $e->getMessage());

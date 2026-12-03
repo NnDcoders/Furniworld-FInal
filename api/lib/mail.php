@@ -95,7 +95,59 @@ function fwm_smtp_send(array $smtp, string $from, array $rcpts, array $headers, 
   fclose($fp);
 }
 
+/** true when the three PHPMailer files have been copied into api/lib/phpmailer/src/ (see api/lib/phpmailer/README.txt) */
+function fwm_phpmailer_available(): bool {
+  $d = __DIR__ . '/phpmailer/src/';
+  return is_file($d . 'PHPMailer.php') && is_file($d . 'SMTP.php') && is_file($d . 'Exception.php');
+}
+
+/** sends through SMTP using the PHPMailer library; throws RuntimeException with the server's own error text */
+function fwm_deliver_phpmailer(array $cfg, string $to, array $cc, string $subject, string $text, string $html, array $atts, string $replyTo, string $replyName): void {
+  require_once __DIR__ . '/phpmailer/src/Exception.php';
+  require_once __DIR__ . '/phpmailer/src/PHPMailer.php';
+  require_once __DIR__ . '/phpmailer/src/SMTP.php';
+  $s = $cfg['smtp'];
+  $m = new \PHPMailer\PHPMailer\PHPMailer(true);                      // true = errors are thrown, not hidden
+  try {
+    $m->CharSet = 'UTF-8';
+    $m->isSMTP();
+    $m->Host = (string)$s['host'];
+    $m->Port = (int)($s['port'] ?? 587);
+    $secure = strtolower((string)($s['secure'] ?? 'tls'));                 // 'ssl' = port 465, 'tls' = port 587 (STARTTLS), '' = none
+    $m->SMTPSecure = $secure === 'ssl' ? 'ssl' : ($secure === 'tls' ? 'tls' : '');
+    $m->SMTPAutoTLS = $secure !== '';
+    $m->SMTPAuth = (string)($s['user'] ?? '') !== '';
+    if ($m->SMTPAuth) { $m->Username = (string)$s['user']; $m->Password = (string)($s['pass'] ?? ''); }
+    $m->Timeout = 20;
+    $from = (string)$cfg['from_email'];
+    $m->Hostname = (string)substr((string)strrchr($from, '@'), 1);           // e-mail ids and the HELO name use your own domain
+    if (!empty($GLOBALS['FWM_DEBUG'])) {                                   // only the test script sets this
+      $m->SMTPDebug = 2;
+      /* show the whole conversation with the mail server, but NEVER the login: user name and password travel base64-encoded and would be printed */
+      $m->Debugoutput = function ($str, $level) {
+        $str = (string)preg_replace('/^(\s*CLIENT -> SERVER: )[A-Za-z0-9+\/]{8,}={0,2}\s*$/m', '$1[hidden]', (string)$str);
+        $str = (string)preg_replace('/(CLIENT -> SERVER: AUTH (?:PLAIN|LOGIN|CRAM-MD5) )[A-Za-z0-9+\/=]+/', '$1[hidden]', $str);
+        echo rtrim($str), "\n";
+      };
+    }
+    $m->setFrom($from, (string)$cfg['from_name']);
+    $m->addAddress($to);
+    foreach ($cc as $c) $m->addCC($c);
+    if ($replyTo !== '' && fwm_valid_email($replyTo)) $m->addReplyTo($replyTo, $replyName);
+    $m->Subject = $subject;
+    $m->isHTML(true);
+    $m->Body = $html;
+    $m->AltBody = $text;
+    foreach ($atts as $a) $m->addStringAttachment((string)$a['data'], (string)$a['name']);
+    $m->send();
+  } catch (\PHPMailer\PHPMailer\Exception $e) {
+    throw new RuntimeException('SMTP: ' . $m->ErrorInfo, 0, $e);
+  }
+}
+
+/** Sends one e-mail: PHPMailer + SMTP when available, else the built-in SMTP sender, else PHP mail(). Throws on failure. */
 function fwm_deliver(array $cfg, string $to, array $cc, string $subject, string $text, string $html, array $atts, string $replyTo, string $replyName): void {
+  if (!empty($cfg['smtp']['host']) && fwm_phpmailer_available()) { fwm_deliver_phpmailer($cfg, $to, $cc, $subject, $text, $html, $atts, $replyTo, $replyName); return; }
   $fromEmail = $cfg['from_email'];
   $hdr = [
     '_from_email' => $fromEmail,
@@ -117,3 +169,20 @@ function fwm_deliver(array $cfg, string $to, array $cc, string $subject, string 
   if (!@mail($to, $h['Subject'], $body, rtrim($hs), '-f' . $fromEmail)) throw new RuntimeException('mail() failed');
 }
 
+/**
+ * fwm_deliver() + a line in the mail_log table (sent / failed + the reason), so a failed e-mail is never silent.
+ * Never throws. Returns true when the e-mail was accepted by the mail server.
+ * (If the mail_log table does not exist yet, sending still works; only the log line is skipped.)
+ */
+function fwm_send_logged(array $cfg, string $kind, ?int $ref, string $to, array $cc, string $subject, string $text, string $html, array $atts, string $replyTo, string $replyName): bool {
+  $ok = false; $err = '';
+  try { fwm_deliver($cfg, $to, $cc, $subject, $text, $html, $atts, $replyTo, $replyName); $ok = true; }
+  catch (Throwable $e) { $err = $e->getMessage(); error_log('[furniworld mail] ' . $kind . ' to ' . $to . ': ' . $err); }
+  if (function_exists('db_exec')) {
+    try {
+      db_exec('INSERT INTO mail_log (kind, ref_id, recipient, subject, status, error) VALUES (?,?,?,?,?,?)',
+        [fwm_sub($kind, 0, 40), $ref, fwm_sub($to, 0, 190), fwm_sub($subject, 0, 255), $ok ? 'sent' : 'failed', fwm_sub($err, 0, 500)]);
+    } catch (Throwable $e) { /* mail_log not created yet */ }
+  }
+  return $ok;
+}

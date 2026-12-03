@@ -29,7 +29,7 @@ class FwFormProblem extends Exception {
 
 /** config.php, but a broken or missing file must never stop a message from being SAVED (only the e-mail really needs it) */
 function fw_form_config(): array {
-  try { $c = require __DIR__ . '/../config.php'; if (is_array($c)) return $c; }
+  try { $c = fw_load_config(); if (is_array($c)) return $c; }
   catch (Throwable $e) { error_log('[furniworld form] config.php could not be loaded: ' . $e->getMessage()); }
   return ['max_file_mb' => 5, 'rate_limit' => 8];
 }
@@ -247,7 +247,7 @@ function fw_form_submit(string $kind, array $d, string $ip): array {
 function fw_form_send_mail(array $job): bool {
   try {
     require_once __DIR__ . '/mail.php';
-    $cfg = require __DIR__ . '/../config.php';
+    $cfg = fw_load_config();
     $info = (string)$cfg['boxes']['info'];
     $key  = $cfg['routes'][$job['kind']] ?? FW_FORM_DEFAULT_ROUTE[$job['kind']];
     $to   = (string)($cfg['boxes'][$key] ?? $info);
@@ -272,13 +272,50 @@ function fw_form_send_mail(array $job): bool {
           . '<table cellpadding="0" cellspacing="0" style="width:100%;border-collapse:collapse;font-size:14px">' . $table . '</table>'
           . '<p style="margin:18px 0 0;font-size:12px;color:#8a94ad">' . $h($meta) . '</p></div></div>';
 
-    fwm_deliver($cfg, $to, $cc, $subject, $text, $html, $job['atts'], (string)$job['replyTo'], (string)$job['replyName']);
-    return true;
+    $ok = fwm_send_logged($cfg, $job['kind'] . '_team', $job['id'] > 0 ? (int)$job['id'] : null, $to, $cc, $subject, $text, $html, $job['atts'], (string)$job['replyTo'], (string)$job['replyName']);
+    if (!$ok) audit(null, 'form_mail_failed', (string)$job['kind'], $job['id'] > 0 ? (int)$job['id'] : null, ['subject' => $job['subject']]);
+    fw_form_send_ack($cfg, $job, $to);          // the short "we received your message" reply to the visitor
+    return $ok;
   } catch (Throwable $e) {
     error_log('[furniworld form mail] ' . ($job['kind'] ?? '?') . ': ' . $e->getMessage());
     audit(null, 'form_mail_failed', (string)($job['kind'] ?? 'form'), isset($job['id']) && $job['id'] > 0 ? (int)$job['id'] : null, ['subject' => $job['subject'] ?? '']);
     return false;
   }
+}
+
+/** at most 2 automatic replies per e-mail address per hour (so the form cannot be used to flood somebody else's inbox). Needs the mail_log table. */
+function fw_ack_allowed(string $email): bool {
+  try {
+    return (int)db_val("SELECT COUNT(*) FROM mail_log WHERE recipient = ? AND status = 'sent' AND kind LIKE '%\\_ack' AND created_at > (NOW() - INTERVAL 1 HOUR)", [$email]) < 2;
+  } catch (Throwable $e) { return false; }      // no mail_log table yet: no automatic replies
+}
+
+/** a short automatic reply to the person who used the form. It never repeats what they wrote, and replies go to the team mailbox. */
+function fw_form_send_ack(array $cfg, array $job, string $teamBox): void {
+  try {
+    $email = (string)$job['replyTo'];
+    if ($email === '' || !fwm_valid_email($email) || !empty($job['already'])) return;
+    $T = [
+      'inquiry'    => ['We received your message', 'Thank you for contacting Furniworld. Your message has reached our sales team, and we usually reply within one working day.'],
+      'vendor'     => ['We received your vendor application', 'Thank you for your interest in working with Furniworld. Our purchase team has received your application and will contact you if it is a good fit.'],
+      'careers'    => ['We received your application', 'Thank you for applying to Furniworld. Our HR team has received your application and will get in touch if your profile matches an opening.'],
+      'feedback'   => ['Thank you for your feedback', 'Thank you for taking the time to share your feedback. Our customer-care team has received it, and it will appear on our website once it has been approved.'],
+      'newsletter' => ['Welcome to the Furniworld newsletter', 'Thank you for subscribing. You will hear from us about new collections, offers and design ideas. If you did not sign up, you can simply ignore this email.'],
+    ][$job['kind']] ?? null;
+    if ($T === null || !fw_ack_allowed($email)) return;
+
+    $name = trim((string)$job['replyName']);
+    $hello = $name !== '' ? 'Dear ' . $name . ',' : 'Hello,';
+    $h = function (string $s): string { return htmlspecialchars($s, ENT_QUOTES, 'UTF-8'); };
+    $info = (string)$cfg['boxes']['info'];
+    $text = $hello . "\n\n" . $T[1] . "\n\nFor anything urgent, call or WhatsApp us on +91 91046 24488 / +91 87807 07606.\n\nWarm regards,\nTeam Furniworld\n" . $info . "\n";
+    $html = '<div style="font-family:Arial,Helvetica,sans-serif;color:#0b1b4d;max-width:600px;margin:auto;border:1px solid #e3e8f3;border-radius:10px;overflow:hidden">'
+          . '<div style="background:#0b1b4d;color:#fff;padding:16px 22px;font-size:18px"><b style="color:#e6b54a">Furni</b>world &nbsp;<span style="font-size:12px;opacity:.7">The Craft of Luxurious Living</span></div>'
+          . '<div style="padding:22px;font-size:14px;line-height:1.6"><p style="margin:0 0 12px">' . $h($hello) . '</p><p style="margin:0 0 12px">' . $h($T[1]) . '</p>'
+          . '<p style="margin:0 0 12px">For anything urgent, call or WhatsApp us on <b>+91 91046 24488</b> / <b>+91 87807 07606</b>.</p>'
+          . '<p style="margin:18px 0 0">Warm regards,<br>Team Furniworld<br><span style="color:#5b6785">' . $h($info) . '</span></p></div></div>';
+    fwm_send_logged($cfg, $job['kind'] . '_ack', null, $email, [], '[' . $cfg['site_name'] . '] ' . $T[0], $text, $html, [], $teamBox, (string)$cfg['site_name']);
+  } catch (Throwable $e) { error_log('[furniworld form ack] ' . $e->getMessage()); }
 }
 
 /* ------------------------------------------------------------------ admin: read-only lists */
