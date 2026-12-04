@@ -567,7 +567,7 @@ const A = {
 
     /* ---- detail view ---- */
     const view = r => {
-      const m = A.modal(`<h2>${c.one} details</h2>${c.detail?c.detail(r):`<dl class="kv">${(c.fields||[]).filter(f=>!f.h).map(f=>`<dt>${f.l}</dt><dd>${f.t==='image'?(r[f.k]?`<img src="${IS(esc(r[f.k]))}" style="width:120px;border-radius:8px">`:''):f.t==='images'?(r[f.k]||[]).map(s=>`<img src="${s.startsWith('data:')||s.startsWith('http')?'':'../'}${esc(s)}" style="width:70px;height:70px;object-fit:cover;border-radius:8px;margin:0 4px 4px 0">`).join(''):f.t==='check'?(r[f.k]?'Yes':'No'):esc(Array.isArray(r[f.k])?r[f.k].join(', '):r[f.k]??'')}</dd>`).join('')}<dt>Created</dt><dd>${fdate(r.createdAt||Date.now())}</dd></dl>`}<div class="fa"><button class="btn gh" id="cx">Close</button></div>`);
+      const m = A.modal(`<h2>${c.one} details</h2>${c.detail?c.detail(r):`<dl class="kv">${(c.fields||[]).filter(f=>!f.h).map(f=>`<dt>${f.l}</dt><dd>${f.t==='image'?(r[f.k]?`<img src="${IS(esc(r[f.k]))}" style="width:120px;border-radius:8px">`:''):f.t==='images'?(r[f.k]||[]).map(s=>`<img src="${s.startsWith('data:')||s.startsWith('http')?'':'../'}${esc(s)}" style="width:70px;height:70px;object-fit:cover;border-radius:8px;margin:0 4px 4px 0">`).join(''):f.t==='file'?(r[f.k]?`<a href="../api/admin-file.php?t=${f.file}&id=${r.id}" target="_blank" rel="noopener">Open ${esc(r[f.k])}</a> &nbsp;·&nbsp; <a href="../api/admin-file.php?t=${f.file}&id=${r.id}&download=1">Download</a>`:'No file'):f.t==='check'?(r[f.k]?'Yes':'No'):esc(Array.isArray(r[f.k])?r[f.k].join(', '):r[f.k]??'')}</dd>`).join('')}<dt>Created</dt><dd>${fdate(r.createdAt||Date.now())}</dd></dl>`}<div class="fa"><button class="btn gh" id="cx">Close</button></div>`);
       $('#cx').onclick = () => A.close();
     };
 
@@ -1109,7 +1109,7 @@ const CFG = {
     edit: false,
     title: 'Career applications',
     one: 'application',
-    sub: 'Resume files are simulated — only the file name is stored.',
+    sub: 'Click a resume to open it. Files are stored privately on the server.',
     add: false,
     filters: [
       { k: 'status', l: 'statuses', o: ['New', 'Reviewing', 'Shortlisted', 'Interview', 'Rejected', 'Hired'] },
@@ -1120,7 +1120,7 @@ const CFG = {
       { k: 'email', l: 'Email' },
       { k: 'contactNumber', l: 'Number' },
       { k: 'position', l: 'Position' },
-      { k: 'resume', l: 'Resume' },
+      { l: 'Resume', r: i => i.resume ? `<a href="../api/admin-file.php?t=career&id=${i.id}" target="_blank" rel="noopener">${esc(i.resume)}</a>` : '—' },
       { l: 'Status', r: A.stSel('careers', 'status', ['New', 'Reviewing', 'Shortlisted', 'Interview', 'Rejected', 'Hired']) },
       { l: 'Date', r: i => fdate(i.createdAt) }
     ],
@@ -1130,7 +1130,7 @@ const CFG = {
       { k: 'contactNumber', l: 'Number' },
       { k: 'position', l: 'Position' },
       { k: 'experience', l: 'Experience' },
-      { k: 'resume', l: 'Resume file' },
+      { k: 'resume', l: 'Resume file', t: 'file', file: 'career' },
       { k: 'portfolio', l: 'Portfolio' },
       { k: 'context', l: 'Message', t: 'textarea' },
       { k: 'status', l: 'Status', t: 'select', o: ['New', 'Reviewing', 'Shortlisted', 'Interview', 'Rejected', 'Hired'] }
@@ -1166,7 +1166,7 @@ const CFG = {
       { k: 'address', l: 'Address' },
       { k: 'gstNumber', l: 'GST' },
       { k: 'website', l: 'Website' },
-      { k: 'portfolio', l: 'Portfolio' },
+      { k: 'portfolio', l: 'Portfolio file', t: 'file', file: 'vendor' },
       { k: 'productsServices', l: 'Products/services', t: 'textarea' },
       { k: 'message', l: 'Message', t: 'textarea' },
       { k: 'status', l: 'Status', t: 'select', o: ['New', 'Reviewing', 'Approved', 'Rejected'] }
