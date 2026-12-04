@@ -773,13 +773,19 @@ const A = {
             ['freeShippingAbove', 'Free shipping above (₹)', 'number'],
             ['taxPercent', 'Tax % (included in price)', 'number']
           ]],
+          ['Online payment (UPI / QR)', [
+            ['upiId', 'Your UPI ID (e.g. name@bank)'],
+            ['upiName', 'Payee name (shown in the customer\'s UPI app)'],
+            ['payQr', 'Static QR image (optional, used only if no UPI ID is set)', 'image'],
+            ['payNote', 'Note shown on the payment page (optional)']
+          ]],
           ['Admin profile', [
             ['adminName', 'Admin name'],
             ['adminEmail', 'Admin email']
           ]]
         ],
         'Settings',
-        'Store, shipping, tax and admin profile. '
+        'Store, shipping, tax, online payment and admin profile. '
       );
     }
   },
@@ -1031,11 +1037,11 @@ const CFG = {
       { l: 'Customer', r: o => esc(o.customer.name) },
       { l: 'Items', r: o => o.products.reduce((a, p) => a + p.qty, 0) },
       { l: 'Total', r: o => money(o.total) },
-      { l: 'Payment', r: o => esc(o.paymentMethod) + '<br>' + A.stSel('orders', 'paymentStatus', ['Pending', 'Paid', 'Cancelled'])(o) },
+      { l: 'Payment', r: o => esc(o.paymentMethod) + (o.payTxn ? '<br><small>Txn: <b>' + esc(o.payTxn) + '</b>' + (o.hasProof ? ' · <a href="../api/admin-file.php?t=payment&id=' + o.id + '" target="_blank" rel="noopener">View proof</a>' : '') + '</small>' : (/^Online/.test(o.paymentMethod) && o.orderStatus !== 'Cancelled' ? '<br><small style="color:#b24a3a">Awaiting payment proof</small>' : '')) + '<br>' + A.stSel('orders', 'paymentStatus', ['Pending', 'Paid', 'Cancelled'])(o) },
       { l: 'Status', r: A.stSel('orders', 'orderStatus', OS) },
       { l: 'Date', r: o => fdate(o.createdAt) }
     ],
-    detail: o => `<dl class="kv"><dt>Order ID</dt><dd>${o.orderId}</dd><dt>Date</dt><dd>${fdate(o.createdAt)}</dd><dt>Customer</dt><dd>${esc(o.customer.name)} · ${esc(o.customer.phone)} · ${esc(o.customer.email)}</dd><dt>Address</dt><dd>${esc([o.customer.address1,o.customer.address2,o.customer.landmark,o.customer.area,o.customer.city,o.customer.state,o.customer.pincode].filter(Boolean).join(', '))}</dd><dt>Payment</dt><dd>${esc(o.paymentMethod)} — ${o.paymentStatus}</dd><dt>Status</dt><dd>${o.orderStatus}</dd></dl><table style="margin-top:1rem">${o.products.map(p=>`<tr><td><img class="th" src="${IS(p.image)}" alt=""></td><td>${esc(p.name)}${p.options?`<br><small>${esc(p.options)}</small>`:''}${p.note?`<br><small>Note: ${esc(p.note)}</small>`:''}</td><td>× ${p.qty}</td><td>${money(p.salePrice*p.qty)}</td></tr>`).join('')}<tr><td colspan="3" align="right">Subtotal</td><td>${money(o.subtotal)}</td></tr><tr><td colspan="3" align="right">Discount</td><td>− ${money(o.discount)}</td></tr><tr><td colspan="3" align="right">Shipping</td><td>${money(o.shipping)}</td></tr><tr><td colspan="3" align="right"><b>Total</b></td><td><b>${money(o.total)}</b></td></tr></table>`
+    detail: o => `<dl class="kv"><dt>Order ID</dt><dd>${o.orderId}</dd><dt>Date</dt><dd>${fdate(o.createdAt)}</dd><dt>Customer</dt><dd>${esc(o.customer.name)} · ${esc(o.customer.phone)} · ${esc(o.customer.email)}</dd><dt>Address</dt><dd>${esc([o.customer.address1,o.customer.address2,o.customer.landmark,o.customer.area,o.customer.city,o.customer.state,o.customer.pincode].filter(Boolean).join(', '))}</dd><dt>Payment</dt><dd>${esc(o.paymentMethod)} — ${o.paymentStatus}${/^Online/.test(o.paymentMethod) ? `<br>Amount to receive: <b>${money(o.total)}</b><br>Transaction ID: ${o.payTxn ? '<b>' + esc(o.payTxn) + '</b>' : '— not sent yet'}${o.hasProof ? ` · <a href="../api/admin-file.php?t=payment&id=${o.id}" target="_blank" rel="noopener">Open screenshot</a> · <a href="../api/admin-file.php?t=payment&id=${o.id}&download=1">Download</a><br><small>Sent ${fdate(o.payProofAt)}. Check your bank / UPI app for this exact amount and ID before setting Paid.</small>` : (o.payExpiresAt && o.orderStatus !== 'Cancelled' ? `<br><small>Unpaid orders are cancelled automatically on ${fdate(o.payExpiresAt)}.</small>` : '')}` : ''}</dd><dt>Status</dt><dd>${o.orderStatus}</dd></dl><table style="margin-top:1rem">${o.products.map(p=>`<tr><td><img class="th" src="${IS(p.image)}" alt=""></td><td>${esc(p.name)}${p.options?`<br><small>${esc(p.options)}</small>`:''}${p.note?`<br><small>Note: ${esc(p.note)}</small>`:''}</td><td>× ${p.qty}</td><td>${money(p.salePrice*p.qty)}</td></tr>`).join('')}<tr><td colspan="3" align="right">Subtotal</td><td>${money(o.subtotal)}</td></tr><tr><td colspan="3" align="right">Discount</td><td>− ${money(o.discount)}</td></tr><tr><td colspan="3" align="right">Shipping</td><td>${money(o.shipping)}</td></tr><tr><td colspan="3" align="right"><b>Total</b></td><td><b>${money(o.total)}</b></td></tr></table>`
   },
 
   /* --------------------------------------------------------------- customers */

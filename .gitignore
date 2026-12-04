@@ -6,5 +6,7 @@ assets/uploads/
 storage/applications/*
 !storage/applications/.gitkeep
 
+storage/payments/*
+
 # private mail password (copy api/config.local.example.php to api/config.local.php and fill it in)
 api/config.local.php

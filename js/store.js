@@ -68,7 +68,13 @@ const DB=(()=>{
      rejects with an Error whose .message is safe to show and whose .code is 'changed' | 'stock' | 'invalid' | 'rate' | 'busy' | 'server' | 'network'. */
   placeOrder(payload){return fetch(new URL('order.php',base).href,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json',Accept:'application/json'},body:JSON.stringify(payload)}).then(
    r=>r.json().catch(()=>({ok:false,error:'The server sent an unreadable answer'})).then(j=>{if(!r.ok||!j.ok){const e=new Error((j.error||'We could not place your order')+(j.detail?'  [local debug: '+j.detail+']':''));e.code=j.code||'server';e.field=j.field;throw e}return j}),
-   ()=>{const e=new Error('No connection. Please check your internet and try again');e.code='network';throw e})}
+   ()=>{const e=new Error('No connection. Please check your internet and try again');e.code='network';throw e})},
+  /* Online payment (UPI / QR): the customer's private payment page. Nothing here can mark an order paid. */
+  payFetch(u,o){return fetch(new URL(u,base).href,Object.assign({credentials:'same-origin',headers:{Accept:'application/json'}},o)).then(r=>r.json().catch(()=>({ok:false,error:'The server sent an unreadable answer'})).then(j=>{if(!j.ok){const e=new Error((j.error||'Something went wrong')+(j.detail?'  [local debug: '+j.detail+']':''));e.code=j.code||'server';e.field=j.field;throw e}return j}),()=>{const e=new Error('No connection. Please check your internet and try again');e.code='network';throw e})},
+  payConfig(){return api.payFetch('pay.php?cfg=1').then(j=>!!j.online).catch(()=>false)},
+  payInfo(t){return api.payFetch('pay.php?t='+encodeURIComponent(t)).then(j=>j.order)},
+  payProof(t,txn,file){const fd=new FormData();fd.append('action','proof');fd.append('t',t);fd.append('txn',txn);fd.append('proof',file);return api.payFetch('pay.php',{method:'POST',body:fd}).then(j=>j.order)},
+  payCancel(t){const fd=new FormData();fd.append('action','cancel');fd.append('t',t);return api.payFetch('pay.php',{method:'POST',body:fd}).then(j=>j.order)}
  };
  return api;
 })();

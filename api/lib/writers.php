@@ -434,6 +434,12 @@ function fw_save_settings(array $d): void {
       case 'image': $v = fw_image_in($d, $k, $label); break;
       default:      $v = fw_plain((float)fw_dec_in($d, $k, $label, (float)$s[2], (float)$s[3])); break;      // validated range, stored without trailing .00
     }
+    if ($k === 'upiId' && $v !== '' && !preg_match('/^[A-Za-z0-9._-]{2,100}@[A-Za-z][A-Za-z0-9]{1,63}$/', (string)$v))
+      throw new FwInvalid('Enter a valid UPI ID, for example name@bank', $k);
+    if (in_array($k, ['upiId', 'upiName', 'payQr'], true)) {      // where customers send money: every change is written to the audit log
+      $oldV = (string)db_val('SELECT setting_val FROM site_settings WHERE setting_key = ?', [$k]);
+      if ($oldV !== (string)$v) { $a = admin_current(); audit($a ? (int)$a['id'] : null, 'payment_setting_changed', 'settings', null, ['key' => $k, 'from' => $oldV, 'to' => (string)$v]); }
+    }
     db_exec('INSERT INTO site_settings (setting_key, setting_val) VALUES (?, ?) ON DUPLICATE KEY UPDATE setting_val = VALUES(setting_val)', [$k, (string)$v]);
   }
 }

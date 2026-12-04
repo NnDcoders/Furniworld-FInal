@@ -59,6 +59,7 @@ $out = [
   'discount' => $order['discount'], 'shipping' => $order['shipping'],
   'items' => array_map(function ($i) { return ['name' => $i['name'], 'qty' => $i['qty'], 'options' => $i['options']]; }, $order['items']),
   'customer' => ['name' => $order['customer']['name'], 'email' => $order['customer']['email'], 'phone' => $order['customer']['phone']],
+  'payMethod' => $order['payMethod'], 'payToken' => $order['payMethod'] === 'upi' ? $order['payToken'] : '',
   'mail' => $order['duplicate'] ? 'already' : 'sending',
 ];
 $json = (string)json_encode($out, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);

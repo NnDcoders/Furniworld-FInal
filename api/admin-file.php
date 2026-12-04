@@ -19,19 +19,19 @@ function fw_file_fail(int $code, string $msg): void {
 
 $what = (string)($_GET['t'] ?? '');
 $id   = ctype_digit((string)($_GET['id'] ?? '')) ? (int)$_GET['id'] : 0;
-$map  = ['career' => ['career_applications', 'resume_path'], 'vendor' => ['vendor_applications', 'portfolio']];
+$map  = ['career' => ['career_applications', 'resume_path'], 'vendor' => ['vendor_applications', 'portfolio'], 'payment' => ['orders', 'pay_proof']];
 if (!isset($map[$what]) || $id < 1) fw_file_fail(400, 'Invalid request.');
 
 try { $stored = (string)db_val('SELECT ' . $map[$what][1] . ' FROM ' . $map[$what][0] . ' WHERE id = ?', [$id]); }
 catch (Throwable $e) { error_log('[furniworld admin-file] ' . $e->getMessage()); fw_file_fail(500, 'Could not read the record.'); }
 
-/* only files this site stored itself: applications/<date>-<16 hex>-<safe name> */
-if (!preg_match('#^applications/\d{8}-[a-f0-9]{16}-([A-Za-z0-9._-]+)$#', $stored, $m)) fw_file_fail(404, 'This record has no uploaded file.');
-$dir  = realpath(__DIR__ . '/../storage/applications');
+/* only files this site stored itself: applications/ or payments/ <date>-<16 hex>-<safe name> */
+if (!preg_match('#^(applications|payments)/\d{8}-[a-f0-9]{16}-([A-Za-z0-9._-]+)$#', $stored, $m) || ($what === 'payment') !== ($m[1] === 'payments')) fw_file_fail(404, 'This record has no uploaded file.');
+$dir  = realpath(__DIR__ . '/../storage/' . $m[1]);
 $file = $dir !== false ? realpath($dir . '/' . basename($stored)) : false;
 if ($file === false || strpos($file, $dir . DIRECTORY_SEPARATOR) !== 0 || !is_file($file)) fw_file_fail(404, 'The file is missing from the server.');
 
-$name = $m[1];
+$name = $m[2];
 $ext  = strtolower(pathinfo($name, PATHINFO_EXTENSION));
 $types = ['pdf' => 'application/pdf', 'jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg', 'png' => 'image/png',
           'doc' => 'application/msword', 'docx' => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'zip' => 'application/zip'];

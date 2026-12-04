@@ -125,6 +125,12 @@ function fw_place_order(array $body, string $ip): array {
   if (!is_string($rid) || !preg_match('/^[a-f0-9]{32}$/', $rid)) throw new FwInvalid('Your checkout session is not valid. Please refresh the page', 'requestId');
   $customer = fw_order_customer($body['customer'] ?? null);
   $items    = fw_order_items($body['items'] ?? null);
+  $method   = (($body['paymentMethod'] ?? 'cod') === 'upi') ? 'upi' : 'cod';
+  if ($method === 'upi') {
+    require_once __DIR__ . '/pay.php';
+    if (!fw_pay_ready()) throw new FwInvalid('Online payment is not available right now. Please choose Cash on Delivery', 'paymentMethod');
+    fw_pay_expire_stale();                                  // unpaid online orders free their stock first
+  }
   $expect   = (isset($body['expectTotal']) && (is_int($body['expectTotal']) || is_float($body['expectTotal']))) ? (float)$body['expectTotal'] : null;
 
   /* the same checkout request again (double click, retry after a slow network): return the order that already exists */
@@ -138,7 +144,7 @@ function fw_place_order(array $body, string $ip): array {
     throw new FwOrderProblem('Too many orders for this email address today. Please call us on +91 91046 24488', 429, 'rate');
 
   try {
-    $orderId = db_transaction(function () use ($customer, $items, $expect, $rid, $ip): int {
+    $orderId = db_transaction(function () use ($customer, $items, $expect, $rid, $ip, $method): int {
       /* 1. lock the products being bought (always in id order, so two shoppers can never deadlock) */
       $ids = array_values(array_unique(array_column($items, 'id'))); sort($ids);
       $ph  = db_placeholders(count($ids));
@@ -237,6 +243,8 @@ function fw_place_order(array $body, string $ip): array {
         if (db_exec('UPDATE products SET quantity = quantity - ? WHERE id = ? AND quantity >= ?', [$q, $pid, $q]) !== 1)
           throw new FwOrderProblem('An item in your cart just went out of stock. Please review your cart', 409, 'stock');
       }
+      if ($method === 'upi')      // online payment: a private payment link (random token) and the time after which an unpaid order is cancelled
+        db_exec("UPDATE orders SET payment_method = 'upi', pay_token = ?, pay_expires = (NOW() + INTERVAL " . FW_PAY_HOLD_HOURS . " HOUR) WHERE id = ?", [bin2hex(random_bytes(24)), $oid]);
       return $oid;
     });
   } catch (PDOException $e) {
@@ -263,7 +271,7 @@ function fw_order_load(int $id): array {
                 'unitMrp' => fw_num($r['mrp']), 'unitSale' => fw_num($r['sale_price']), 'line' => fw_num((float)$r['sale_price'] * (int)$r['qty'])];
   }
   return [
-    'id' => (int)$o['id'], 'orderId' => $o['order_code'],
+    'id' => (int)$o['id'], 'orderId' => $o['order_code'], 'payMethod' => (string)($o['payment_method'] ?? 'cod'), 'payToken' => (string)($o['pay_token'] ?? ''),
     'subtotal' => fw_num($o['subtotal']), 'discount' => fw_num($o['discount']), 'shipping' => fw_num($o['shipping']),
     'total' => fw_num($o['total']), 'tax' => fw_num($o['tax']),
     'customer' => ['name' => (string)$o['customer_name'], 'phone' => (string)$o['customer_phone'], 'email' => (string)$o['customer_email'], 'address1' => (string)$o['customer_address1'],
@@ -284,9 +292,12 @@ function fw_order_send_mails(array $o): bool {
     require_once __DIR__ . '/mail.php';
     $cfg = fw_load_config();
     $c = $o['customer'];
+    $online = ($o['payMethod'] ?? 'cod') === 'upi' && ($o['payToken'] ?? '') !== '';
+    if ($online) require_once __DIR__ . '/pay.php';
+    $payUrl = $online ? rtrim((string)$cfg['site_url'], '/') . '/pay.html?t=' . $o['payToken'] : '';
     $addr = implode(', ', array_filter([$c['address1'], $c['address2'], $c['landmark'], $c['area'], $c['city'], $c['state'], $c['pincode']], function ($x) { return $x !== ''; }));
 
-    $rows = [['Order ID', $o['orderId']], ['Payment', 'Cash on Delivery (pay on delivery)'], ['Customer', $c['name']], ['Phone', $c['phone']], ['Email', $c['email']], ['Delivery address', $addr]];
+    $rows = [['Order ID', $o['orderId']], ['Payment', $online ? 'Online payment (UPI / QR) — awaiting payment' : 'Cash on Delivery (pay on delivery)'], ['Customer', $c['name']], ['Phone', $c['phone']], ['Email', $c['email']], ['Delivery address', $addr]];
     foreach ($o['items'] as $i => $it) {
       $v = $it['name'] . ' × ' . $it['qty'] . ' — ' . fw_money($it['line']);
       if ($it['options'] !== '') $v .= "\nOptions: " . $it['options'];
@@ -294,7 +305,7 @@ function fw_order_send_mails(array $o): bool {
       $rows[] = ['Item ' . ($i + 1), $v];
     }
     $rows[] = ['Shipping', $o['shipping'] > 0 ? fw_money($o['shipping']) : 'Free'];
-    $rows[] = ['Total to collect', fw_money($o['total'])];
+    $rows[] = [$online ? 'Amount to be paid' : 'Total to collect', fw_money($o['total'])];
 
     $text = ''; 
     $h = function (string $s): string { return htmlspecialchars($s, ENT_QUOTES, 'UTF-8'); };
@@ -313,14 +324,16 @@ function fw_order_send_mails(array $o): bool {
 
     $info = (string)$cfg['boxes']['info']; $sales = (string)$cfg['boxes'][$cfg['routes']['checkout'] ?? 'sales'];
     $cc = $sales !== $info ? [$info] : [];
-    $subject = '[' . $cfg['site_name'] . '] New COD order ' . $o['orderId'] . ' — ' . $c['name'] . ' — ' . fw_money($o['total']);
-    $ok = fwm_send_logged($cfg, 'order_team', (int)$o['id'], $sales, $cc, $subject, $text . "\n-- \nPlaced on the website · IP stored with the order\n", $wrap('New COD order ' . $o['orderId'], $table), [], $c['email'], $c['name']);
+    $subject = '[' . $cfg['site_name'] . '] ' . ($online ? 'New ONLINE-PAYMENT order (awaiting payment) ' : 'New COD order ') . $o['orderId'] . ' — ' . $c['name'] . ' — ' . fw_money($o['total']);
+    $ok = fwm_send_logged($cfg, 'order_team', (int)$o['id'], $sales, $cc, $subject, $text . "\n-- \nPlaced on the website · IP stored with the order\n", $wrap(($online ? 'New online-payment order ' : 'New COD order ') . $o['orderId'], $table), [], $c['email'], $c['name']);
 
     /* customer confirmation: only ever to the address they typed for THIS order, best effort */
     try {
       $intro = 'Thank you for your order with Furniworld. Your order has been placed successfully. Our team will contact you shortly to confirm the order and discuss the further process (size, finish and delivery date). Payment will be collected in cash on delivery. Please keep your order ID handy: ' . $o['orderId'] . '.';
+      if ($online) $intro = 'Thank you for your order with Furniworld. Your order has been placed. To complete it, please pay ' . fw_money($o['total']) . ' by scanning the QR code on your private payment page: ' . $payUrl . ' . After paying, send us the transaction ID and a screenshot on the same page. Orders that are not paid within ' . FW_PAY_HOLD_HOURS . ' hours are cancelled automatically. Once we verify your payment, our team will contact you to confirm the order and the delivery date.';
       $ctext = 'Dear ' . $c['name'] . ",\n\n" . $intro . "\n\n" . $text . "\nFor any help, call/WhatsApp +91 91046 24488 / +91 87807 07606 or write to " . $info . ".\n\nThank you for choosing Furniworld.\n";
       $chtml = '<p style="font-family:Arial,sans-serif;color:#0b1b4d">Dear ' . $h($c['name']) . ',</p><p style="font-family:Arial,sans-serif;color:#0b1b4d">' . $h($intro) . '</p>'
+             . ($online ? '<p style="font-family:Arial,sans-serif;margin:16px 0"><a href="' . $h($payUrl) . '" style="background:#0b1b4d;color:#fff;text-decoration:none;padding:12px 22px;border-radius:8px;font-weight:bold;display:inline-block">Pay ' . $h(fw_money($o['total'])) . ' now (QR code)</a></p>' : '')
              . $wrap('Your order ' . $o['orderId'] . ' has been placed', $table)
              . '<p style="font-family:Arial,sans-serif;color:#0b1b4d;font-size:13px">Questions? Call / WhatsApp <b>+91 91046 24488</b> / <b>+91 87807 07606</b> or write to ' . $h($info) . '.</p>';
       fwm_send_logged($cfg, 'order_customer', (int)$o['id'], $c['email'], [], '[' . $cfg['site_name'] . '] Your order ' . $o['orderId'] . ' has been placed', $ctext, $chtml, [], $info, (string)$cfg['site_name']);
@@ -399,11 +412,12 @@ function fw_order_flush_mails(): void {
 }
 
 /** one status mail to the buyer. true = sent (or nothing to send, e.g. back to Pending) */
-function fw_order_status_mail(int $orderId, string $status): bool {
+function fw_order_status_mail(int $orderId, string $status, string $note = ''): bool {
   $m = fw_order_status_messages()[$status] ?? null;
   if ($m === null) return true;
   require_once __DIR__ . '/mail.php';
   [$subject, $headline, $para, $color] = $m;
+  if ($note !== '') $para .= ' ' . $note;
   $o = fw_order_load($orderId); $c = $o['customer'];
   if (!fwm_valid_email($c['email'])) return false;
   $cfg = fw_load_config();
@@ -443,6 +457,7 @@ function fw_order_status_mail(int $orderId, string $status): bool {
 /* ------------------------------------------------------------------ admin: read-only lists */
 /** every order in the shape js/admin.js expects (orders screen, dashboard, customers' order counts) */
 function fw_orders(): array {
+  if (is_file(__DIR__ . '/pay.php')) { require_once __DIR__ . '/pay.php'; fw_pay_expire_stale(); }   // unpaid online orders expire here too (no cron needed)
   $rows = db_all('SELECT o.*, UNIX_TIMESTAMP(o.created_at) AS ts FROM orders o ORDER BY o.id DESC');
   if (!$rows) return [];
   $items = fw_group(db_all('SELECT order_id, product_id, product_name, product_image, qty, mrp, sale_price, options_text, note FROM order_items ORDER BY order_id, id'), 'order_id');
@@ -462,7 +477,9 @@ function fw_orders(): array {
                      'city' => (string)$o['customer_city'], 'state' => (string)$o['customer_state']],
       'products' => $products,
       'subtotal' => fw_num($o['subtotal']), 'discount' => fw_num($o['discount']), 'shipping' => fw_num($o['shipping']), 'total' => fw_num($o['total']),
-      'paymentMethod' => $o['payment_method'] === 'cod' ? 'Cash on Delivery' : (string)$o['payment_method'],   // the table stores the short code 'cod'
+      'paymentMethod' => $o['payment_method'] === 'cod' ? 'Cash on Delivery' : ($o['payment_method'] === 'upi' ? 'Online payment (UPI / QR)' : (string)$o['payment_method']),   // the table stores short codes
+      'payTxn' => (string)($o['pay_txn'] ?? ''), 'hasProof' => trim((string)($o['pay_proof'] ?? '')) !== '', 'payProofAt' => !empty($o['pay_proof_at']) ? fw_iso((int)strtotime((string)$o['pay_proof_at'])) : '',
+      'payExpiresAt' => !empty($o['pay_expires']) ? fw_iso((int)strtotime((string)$o['pay_expires'])) : '',
       'paymentStatus' => $o['payment_status'], 'orderStatus' => $o['order_status'],
       'createdAt' => fw_iso($o['ts']),
     ];

@@ -713,6 +713,101 @@ const Pages = {
   },
 
   /* ------------------------------------------------------------------------
+     PAY — the customer's private online-payment page (link from the order e-mail): QR code, then proof of payment
+     ------------------------------------------------------------------------ */
+
+  pay() {
+    const t = Q.get('t') || '';
+    const BOX = 'background:#fff;border:1px solid #e3e8f3;border-radius:16px;padding:1.6rem;margin-bottom:1.2rem;box-shadow:0 8px 30px rgba(10,27,84,.06)';
+    const call = '<a href="tel:+919104624488">+91 91046 24488</a>';
+    const wrap = h => { M().innerHTML = head('Payment', 'Complete your payment') + `<section class="wrap" style="padding-bottom:6rem"><div style="max-width:640px;margin:0 auto">${h}</div></section>`; };
+    const msg = (title, text, icon) => wrap(`<div style="${BOX};text-align:center"><div style="font-size:2.6rem;color:var(--gold)"><i class="bi ${icon || 'bi-info-circle'}"></i></div><h3 style="margin:.6rem 0">${title}</h3><p>${text}</p></div>`);
+    let timer = null;
+
+    const qrOf = link => {
+      if (!link || typeof qrcode !== 'function') return '';
+      try { const q = qrcode(0, 'M'); q.addData(link); q.make(); return q.createSvgTag({ cellSize: 6, margin: 2, scalable: true }); } catch (e) { return ''; }
+    };
+
+    const draw = o => {
+      clearInterval(timer);
+      if (o.state === 'cancelled') return msg('This order has been cancelled', `Order <b>${esc(o.orderId)}</b> is cancelled. If this is not what you expected, please call us on ${call}. You are welcome to place the order again.`, 'bi-x-circle');
+      if (o.state === 'paid') return msg('Payment confirmed — thank you!', `We have confirmed the payment for order <b>${esc(o.orderId)}</b>. Our team will contact you about delivery.`, 'bi-check-circle');
+
+      const dyn = qrOf(o.upiLink);
+      const qr = dyn
+        ? `<div style="width:250px;max-width:100%;margin:0 auto;background:#fff;padding:6px;border:1px solid #e3e8f3;border-radius:12px" aria-label="UPI QR code">${dyn}</div>`
+        : (o.payQr ? `<img src="${esc(o.payQr)}" alt="Payment QR code" style="width:250px;max-width:100%;display:block;margin:0 auto;border-radius:12px;border:1px solid #e3e8f3">` : '');
+      const exp = o.expiresAt ? new Date(o.expiresAt).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) : '';
+      const waiting = o.state === 'awaiting';
+
+      const payBox = !waiting ? '' : `<div style="${BOX};text-align:center">
+        <span class="eyebrow">Order ${esc(o.orderId)}</span>
+        <h2 style="margin:.6rem 0 .2rem">Pay ${money(o.total)}</h2>
+        <p style="margin:0 0 1rem;color:var(--mut)">Scan this QR code with any UPI app (Google Pay, PhonePe, Paytm, BHIM…)</p>
+        ${qr || '<p>The QR code is not available right now. Please call us on ' + call + '.</p>'}
+        ${dyn ? `<p style="margin:.9rem 0 0;font-size:.9rem;color:var(--mut)">The amount <b>${money(o.total)}</b> is already filled in. Please do not change it.</p>` : `<p style="margin:.9rem 0 0;font-size:.9rem;color:#b24a3a"><b>Please enter exactly ${money(o.total)}</b> in your UPI app.</p>`}
+        ${o.upiId ? `<p style="margin:.7rem 0 0;font-size:.95rem">UPI ID: <b>${esc(o.upiId)}</b>${o.upiName ? ' · ' + esc(o.upiName) : ''}</p>` : ''}
+        ${o.payNote ? `<p style="margin:.6rem 0 0;font-size:.9rem;color:var(--mut)">${esc(o.payNote)}</p>` : ''}
+        ${o.upiLink ? `<p style="margin:1rem 0 0"><a class="btn-fw ghost" href="${esc(o.upiLink)}"><i class="bi bi-phone"></i> Pay with UPI app (on this phone)</a></p>` : ''}
+        <p id="cd" style="margin:1.1rem 0 0;font-weight:600;color:var(--navy)"></p>
+        <p style="margin:.8rem 0 0"><button class="btn-fw" id="ihp" type="button">I have paid — send payment details</button></p>
+      </div>`;
+
+      const sent = o.state === 'proof'
+        ? `<div style="${BOX};border-color:#bfe3cc;background:#f3fbf6"><h3 style="margin:0 0 .4rem"><i class="bi bi-check-circle" style="color:#2f7a4a"></i> We received your payment details</h3><p style="margin:0">Order <b>${esc(o.orderId)}</b> · Transaction ID <b>${esc(o.txn)}</b>. Our team will verify the payment and contact you shortly. We will also confirm by e-mail.</p><p style="margin:.8rem 0 0"><button class="btn-fw ghost" id="again" type="button">Entered something wrong? Send again</button></p></div>`
+        : '';
+
+      const form = `<div id="pf" ${waiting || o.state === 'proof' ? 'hidden' : ''} style="${BOX}">
+        <h3 style="margin:0 0 .3rem">Send your payment details</h3>
+        <p style="margin:0 0 1rem;color:var(--mut);font-size:.92rem">Enter the transaction ID shown in your UPI app after paying ${money(o.total)}, and attach a screenshot of the payment.</p>
+        <label style="display:block;font-weight:600;margin-bottom:.3rem" for="px">Transaction ID (UTR / UPI Ref No.)</label>
+        <input id="px" type="text" maxlength="40" autocomplete="off" placeholder="e.g. 412345678901" style="width:100%;padding:.8rem 1rem;border:1px solid #cfd7ea;border-radius:10px;font:inherit;margin-bottom:1rem">
+        <label style="display:block;font-weight:600;margin-bottom:.3rem" for="pfile">Payment screenshot (JPG, PNG or PDF, up to 5 MB)</label>
+        <input id="pfile" type="file" accept="image/png,image/jpeg,application/pdf" style="width:100%;margin-bottom:1.2rem">
+        <button class="btn-fw" id="psend" type="button">Submit payment details</button>
+      </div>`;
+
+      const cancel = o.canCancel ? `<p style="text-align:center;margin-top:1rem"><a href="#" id="pcancel" style="color:#b24a3a">Cancel this order</a><br><small style="color:var(--mut)">You can cancel only until you send your payment details.${exp ? ' Unpaid orders are cancelled automatically on ' + esc(exp) + '.' : ''}</small></p>` : '';
+
+      wrap(payBox + sent + form + cancel);
+
+      /* the 2-minute payment window: when it ends (or when the customer says "I have paid") the proof form opens */
+      const openForm = () => { const f = $('#pf'); if (f) { f.hidden = false; f.scrollIntoView({ behavior: 'smooth', block: 'center' }); } };
+      if (waiting) {
+        let left = 120;
+        const tick = () => {
+          const cd = $('#cd'); if (!cd) return clearInterval(timer);
+          if (left > 0) { cd.textContent = 'Please complete the payment within ' + Math.floor(left / 60) + ':' + String(left % 60).padStart(2, '0'); left--; }
+          else { clearInterval(timer); cd.textContent = 'Time is up. If you have already paid, send your payment details below. You can come back to this page from the link in your e-mail.'; $('#pf').hidden = false; }
+        };
+        tick(); timer = setInterval(tick, 1000);
+        $('#ihp').onclick = openForm;
+      }
+      if ($('#again')) $('#again').onclick = () => { $('#pf').hidden = false; openForm(); };
+
+      if ($('#psend')) $('#psend').onclick = () => {
+        const txn = $('#px').value.trim(), file = $('#pfile').files[0];
+        if (!/^[A-Za-z0-9][A-Za-z0-9_\/-]{5,39}$/.test(txn)) return UI.toast('Enter the transaction ID from your UPI app (6 to 40 letters or numbers)', true);
+        if (!file) return UI.toast('Please attach the payment screenshot', true);
+        if (file.size > 5 * 1048576) return UI.toast('The file is larger than 5 MB', true);
+        const b = $('#psend'); b.disabled = true; b.innerHTML = '<span class="spin"></span> Sending…';
+        DB.payProof(t, txn, file).then(o2 => { UI.toast('Payment details received. Thank you!'); draw(o2); scrollTo({ top: 0 }); })
+          .catch(e => { b.disabled = false; b.textContent = 'Submit payment details'; UI.toast(e.message, true); });
+      };
+      if ($('#pcancel')) $('#pcancel').onclick = ev => {
+        ev.preventDefault();
+        if (!confirm('Cancel order ' + o.orderId + '? This cannot be undone.')) return;
+        DB.payCancel(t).then(o2 => draw(o2)).catch(e => UI.toast(e.message, true));
+      };
+    };
+
+    if (!t) return msg('This payment link is not valid', 'Please use the link from your order e-mail, or call us on ' + call + '.', 'bi-link-45deg');
+    M().innerHTML = head('Payment', 'Complete your payment') + '<section class="wrap" style="padding-bottom:6rem"><p style="text-align:center"><span class="spin"></span> Loading…</p></section>';
+    DB.payInfo(t).then(draw).catch(e => msg('We could not open this payment page', esc(e.message), 'bi-exclamation-circle'));
+  },
+
+  /* ------------------------------------------------------------------------
      CHECKOUT
      ------------------------------------------------------------------------ */
 
@@ -766,7 +861,7 @@ const Pages = {
 
     const sf = (fs, id) => F.render(fs, id, 'Continue').replace(/<button class="btn-fw"[\s\S]*?<\/button>/, '');
 
-    M().innerHTML = head('Cart', 'Checkout') + `<section class="wrap" style="padding-bottom:6rem"><div class="stp" id="stp">${['Customer','Delivery','Review','Confirm'].map((s,i)=>`<div>${i+1}. ${s}</div>`).join('')}</div><div class="cart"><div id="steps"><div data-s="0">${sf(fl,'s1')}</div><div data-s="1" hidden>${sf(al,'s2')}</div><div data-s="2" hidden><h3>Review your order</h3><div id="rv2" style="margin-top:1rem"></div></div><div data-s="3" hidden><h3 style="margin-bottom:1rem">Payment method</h3><div class="pay"><label class="on"><i class="bi bi-cash-coin" style="font-size:1.8rem;color:var(--gold)"></i><div><b>Cash on Delivery</b><br><small style="color:var(--mut)">Pay in cash when your furniture is delivered. No advance payment, no online payment.</small></div><i class="bi bi-check-circle-fill" style="margin-left:auto;color:var(--blue)"></i></label></div><p class="codn" style="margin-top:1rem"><i class="bi bi-telephone"></i> After you place the order, our team will call you to confirm the details.</p></div><div class="bt" style="margin-top:1.8rem"><button class="btn-fw ghost" id="bk" hidden>Back</button><button class="btn-fw" id="nx">Continue</button></div></div><aside class="sum"><h3 style="margin-bottom:1rem">Summary</h3>${L.map(l=>`<div class="r"><span>${esc(l.p.name)} × ${l.qty}${l.opt?`<small class="ot">${esc(l.opt)}</small>`:''}</span><span>${money(l.unitSale*l.qty)}</span></div>`).join('')}<div class="r"><span>Shipping</span><span>${T.ship?money(T.ship):'Free'}</span></div><div class="r t"><span>Total</span><span>${money(T.total)}</span></div><p class="codn" style="margin:.8rem 0 0"><i class="bi bi-cash-coin"></i> Cash on Delivery</p></aside></div></section>`;
+    M().innerHTML = head('Cart', 'Checkout') + `<section class="wrap" style="padding-bottom:6rem"><div class="stp" id="stp">${['Customer','Delivery','Review','Confirm'].map((s,i)=>`<div>${i+1}. ${s}</div>`).join('')}</div><div class="cart"><div id="steps"><div data-s="0">${sf(fl,'s1')}</div><div data-s="1" hidden>${sf(al,'s2')}</div><div data-s="2" hidden><h3>Review your order</h3><div id="rv2" style="margin-top:1rem"></div></div><div data-s="3" hidden><h3 style="margin-bottom:1rem">Payment method</h3><div class="pay" id="pm"><label class="on" data-pm="cod" tabindex="0"><i class="bi bi-cash-coin" style="font-size:1.8rem;color:var(--gold)"></i><div><b>Cash on Delivery</b><br><small style="color:var(--mut)">Pay in cash when your furniture is delivered. No advance payment.</small></div><i class="bi bi-check-circle-fill ck" style="margin-left:auto;color:var(--blue)"></i></label><label data-pm="upi" id="pmu" tabindex="0"><i class="bi bi-qr-code" style="font-size:1.8rem;color:var(--gold)"></i><div><b>Online payment (UPI / QR)</b><br><small style="color:var(--mut)">Pay now by scanning a QR code with any UPI app, then send us the transaction ID and a screenshot.</small></div><i class="bi bi-check-circle-fill ck" style="margin-left:auto;color:var(--blue);visibility:hidden"></i></label></div><p class="codn" id="pmn" style="margin-top:1rem"><i class="bi bi-telephone"></i> After you place the order, our team will call you to confirm the details.</p></div><div class="bt" style="margin-top:1.8rem"><button class="btn-fw ghost" id="bk" hidden>Back</button><button class="btn-fw" id="nx">Continue</button></div></div><aside class="sum"><h3 style="margin-bottom:1rem">Summary</h3>${L.map(l=>`<div class="r"><span>${esc(l.p.name)} × ${l.qty}${l.opt?`<small class="ot">${esc(l.opt)}</small>`:''}</span><span>${money(l.unitSale*l.qty)}</span></div>`).join('')}<div class="r"><span>Shipping</span><span>${T.ship?money(T.ship):'Free'}</span></div><div class="r t"><span>Total</span><span>${money(T.total)}</span></div><p class="codn" id="sumpm" style="margin:.8rem 0 0"><i class="bi bi-cash-coin"></i> Cash on Delivery</p></aside></div></section>`;
 
     let s = 0;
     /* one random id per checkout screen: if "Place order" is pressed twice, or retried after a bad connection, the server returns the SAME order */
@@ -775,6 +870,35 @@ const Pages = {
       : Array.from({ length: 32 }, () => Math.floor(Math.random() * 16).toString(16)).join('');
     const f1 = $('#s1'),
           f2 = $('#s2');
+
+    /* ---- payment method: Cash on Delivery, or online (UPI / QR) when the shop has switched it on ---- */
+    let PM = 'cod';
+    const btnTxt = () => PM === 'upi' ? 'Place order · Pay online' : 'Place order · Cash on Delivery';
+    const setPM = m => {
+      PM = m;
+      $$('#pm label').forEach(l => {
+        const on = l.dataset.pm === m;
+        l.classList.toggle('on', on);
+        l.style.borderColor = on ? 'var(--navy)' : '#d5dcec';
+        l.style.background = on ? '#f6f8fd' : '#fff';
+        const c = $('.ck', l); if (c) c.style.visibility = on ? 'visible' : 'hidden';
+      });
+      $('#pmn').innerHTML = m === 'upi'
+        ? '<i class="bi bi-qr-code"></i> After you place the order you will get a QR code to pay. Orders that are not paid within 24 hours are cancelled automatically.'
+        : '<i class="bi bi-telephone"></i> After you place the order, our team will call you to confirm the details.';
+      $('#sumpm').innerHTML = m === 'upi' ? '<i class="bi bi-qr-code"></i> Online payment (UPI / QR)' : '<i class="bi bi-cash-coin"></i> Cash on Delivery';
+      if (s === 3) $('#nx').textContent = btnTxt();
+    };
+    $$('#pm label').forEach(l => {
+      l.onclick = () => { if (!l.dataset.off) setPM(l.dataset.pm); };
+      l.onkeydown = e => { if ((e.key === 'Enter' || e.key === ' ') && !l.dataset.off) { e.preventDefault(); setPM(l.dataset.pm); } };
+    });
+    /* online payment is always listed; when the shop has not set it up (UPI ID / QR in Settings) it is greyed out and cannot be chosen */
+    const offPM = () => {
+      const u = $('#pmu'); u.dataset.off = '1'; u.style.opacity = '.55'; u.style.cursor = 'not-allowed';
+      const sm = $('small', u); if (sm) sm.textContent = 'Currently unavailable. Please choose Cash on Delivery.';
+    };
+    DB.payConfig().then(ok => { if (!ok) offPM(); });
     if (u.name) f1.name.value = u.name;
     if (u.email) f1.email.value = u.email;
 
@@ -786,7 +910,7 @@ const Pages = {
         e.className = i === n ? 'on' : i < n ? 'dn' : '';
       });
       $('#bk').hidden = !n;
-      $('#nx').textContent = n === 3 ? 'Place order · Cash on Delivery' : 'Continue';
+      $('#nx').textContent = n === 3 ? btnTxt() : 'Continue';
       if (n === 2) {
         const a = F.values(f2);
         $('#rv2').innerHTML = `<p><b>${esc(F.values(f1).name)}</b> · ${esc(F.values(f1).phone)}<br>${esc(a.address1)}, ${esc(a.area)}, ${esc(a.city)}, ${esc(a.state)} ${esc(a.pincode)}</p>` + L.map(l => `<div class="ci" style="grid-template-columns:70px 1fr auto"><img src="${l.p.images[0]}" alt="" style="width:70px;height:70px"><div><h4>${esc(l.p.name)} × ${l.qty}</h4>${l.opt?`<small class="ot">${esc(l.opt)}</small>`:''}${l.note?`<small class="ot">Note: ${esc(l.note)}</small>`:''}</div><b>${money(l.unitSale*l.qty)}</b></div>`).join('');
@@ -814,6 +938,7 @@ const Pages = {
          number itself, saves the order, and e-mails the confirmation. `REQ` makes a double click or a retry harmless. */
       DB.placeOrder({
         requestId: REQ,
+        paymentMethod: PM,
         hp,
         expectTotal: T.total,
         customer: {
@@ -826,15 +951,17 @@ const Pages = {
         try { sessionStorage.setItem('fw_last_order', JSON.stringify(r)); } catch (e) {}
         DB.saveData('cart', []);
         UI.cartBadge();
+        if (r.payMethod === 'upi' && r.payToken) { location.href = 'pay.html?t=' + encodeURIComponent(r.payToken); return; }   // online payment: on to the QR page
         location.href = 'checkout.html?done=' + encodeURIComponent(r.orderId);
       }).catch(err => {
         b.disabled = false;
-        b.textContent = 'Place order · Cash on Delivery';
+        b.textContent = btnTxt();
         if (err.code === 'changed' || err.code === 'stock') {   // price, stock or options changed: reload the cart with fresh data
           alert(err.message);
           location.href = 'cart.html';
           return;
         }
+        if (err.code === 'invalid' && err.field === 'paymentMethod') { offPM(); setPM('cod'); UI.toast(err.message, true); return; }
         if (err.code === 'invalid') {
           UI.toast(err.message, true);
           go(/^(name|phone|email)$/.test(err.field || '') ? 0 : 1);
