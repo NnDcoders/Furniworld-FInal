@@ -475,7 +475,7 @@ const A = {
             pages = Math.max(1, Math.ceil(l.length / per));
       page = Math.min(page, pages);
 
-      $('#tb').innerHTML = l.slice((page - 1) * per, page * per).map(r => `<tr>${c.cols.map(x=>`<td>${x.r?x.r(r):esc(r[x.k]??'')}</td>`).join('')}<td class="ac-c"><button class="btn sm gh" data-v="${r.id}">View</button>${c.edit===false?'':`<button class="btn sm gh" data-e="${r.id}">Edit</button>`}${(c.extra||[]).map(x=>x.show?.(r)===false?'':`<button class="btn sm gh" data-x="${x.k}" data-id="${r.id}">${x.l}</button>`).join('')}<button class="btn sm dg" data-d="${r.id}">Delete</button></td></tr>`).join('') || `<tr><td colspan="${c.cols.length+1}" class="empty">No records found.</td></tr>`;
+      $('#tb').innerHTML = l.slice((page - 1) * per, page * per).map(r => `<tr>${c.cols.map(x=>`<td>${x.r?x.r(r):esc(r[x.k]??'')}</td>`).join('')}<td class="ac-c"><button class="btn sm gh" data-v="${r.id}">View</button>${c.edit===false?'':`<button class="btn sm gh" data-e="${r.id}">Edit</button>`}${(c.extra||[]).map(x=>x.show?.(r)===false?'':`<button class="btn sm gh" data-x="${x.k}" data-id="${r.id}">${x.l}</button>`).join('')}${c.del===false?'':`<button class="btn sm dg" data-d="${r.id}">Delete</button>`}</td></tr>`).join('') || `<tr><td colspan="${c.cols.length+1}" class="empty">No records found.</td></tr>`;
 
       $('#pg').innerHTML = `<span>${l.length} record${l.length==1?'':'s'}</span><span><button class="btn sm gh" id="pv" ${page<2?'disabled':''}>‹ Prev</button> ${page}/${pages} <button class="btn sm gh" id="nx" ${page>=pages?'disabled':''}>Next ›</button></span>`;
 
@@ -1016,6 +1016,7 @@ const CFG = {
   orders: {
     coll: 'orders',
     title: 'Orders',
+    del: false,
     one: 'order',
     sub: 'Orders placed through the storefront checkout appear here instantly.',
     add: false,
@@ -1040,6 +1041,7 @@ const CFG = {
   /* --------------------------------------------------------------- customers */
   customers: {
     coll: 'customers',
+    add: false,
     title: 'Customers',
     one: 'customer',
     sub: 'Created automatically at checkout; editable here.',
@@ -1072,6 +1074,7 @@ const CFG = {
   /* --------------------------------------------------------------- inquiries */
   inquiries: {
     coll: 'inquiries',
+    edit: false,
     title: 'Contact inquiries',
     one: 'inquiry',
     sub: 'Submissions from Contact and Services forms.',
@@ -1103,6 +1106,7 @@ const CFG = {
   /* ----------------------------------------------------------------- careers */
   careers: {
     coll: 'careers',
+    edit: false,
     title: 'Career applications',
     one: 'application',
     sub: 'Resume files are simulated — only the file name is stored.',
@@ -1136,6 +1140,7 @@ const CFG = {
   /* ----------------------------------------------------------------- vendors */
   vendors: {
     coll: 'vendors',
+    edit: false,
     title: 'Vendor applications',
     one: 'vendor',
     sub: 'Vendor registrations from the public form.',

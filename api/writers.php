@@ -14,6 +14,7 @@ require_once __DIR__ . '/validate.php';
 require_once __DIR__ . '/options.php';
 require_once __DIR__ . '/catalog.php';
 require_once __DIR__ . '/orders.php';
+require_once __DIR__ . '/forms.php';
 
 if (PHP_SAPI !== 'cli' && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE__) { http_response_code(403); exit; }
 
@@ -26,7 +27,7 @@ const FW_REFRESH = [
   'categories' => ['categories', 'products'],
   'products'   => ['products', 'projects'],
   'services'   => ['services'], 'projects' => ['projects'], 'gallery' => ['gallery'], 'team' => ['team'],
-  'feedback'   => ['feedback'], 'orders' => ['orders'], 'settings' => ['settings'], 'content' => ['content'],
+  'feedback'   => ['feedback'], 'orders' => ['orders'], 'inquiries' => ['inquiries'], 'careers' => ['careers'], 'vendors' => ['vendors'], 'settings' => ['settings'], 'content' => ['content'],
 ];
 
 /* ------------------------------------------------------------------ small tools */
@@ -49,6 +50,18 @@ function fw_must_exist(string $table, int $id, string $what): array {
   return $row;
 }
 function fw_null($v) { return ($v === '' || $v === null) ? null : $v; }
+
+/* ======================================================================= INQUIRIES / CAREERS / VENDORS (status only) */
+function fw_save_status_only(string $table, string $what, array $allowed, ?int $id, array $d): int {
+  if ($id === null) throw new FwInvalid("$what are sent by visitors through the website forms and cannot be created here");
+  fw_must_exist($table, $id, 'This record');
+  $status = fw_enum_in($d, 'status', 'Status', $allowed, true);
+  fw_update($table, $id, ['status' => $status]);
+  return $id;
+}
+function fw_save_inquiry(?int $id, array $d): int { return fw_save_status_only('inquiries', 'Inquiries', ['New', 'In Progress', 'Responded', 'Closed'], $id, $d); }
+function fw_save_career(?int $id, array $d): int  { return fw_save_status_only('career_applications', 'Applications', ['New', 'Reviewing', 'Shortlisted', 'Interview', 'Rejected', 'Hired'], $id, $d); }
+function fw_save_vendor(?int $id, array $d): int  { return fw_save_status_only('vendor_applications', 'Applications', ['New', 'Reviewing', 'Approved', 'Rejected'], $id, $d); }
 
 /* ======================================================================= CATEGORIES */
 function fw_save_category(?int $id, array $d): int {
@@ -446,13 +459,14 @@ function fw_write(string $op, string $coll, ?int $id, $data, array $admin): arra
   $isObj = in_array($coll, ['settings', 'content'], true);
   if ($isObj && $op !== 'save') throw new FwInvalid('This section is saved as a whole');
   if (!$isObj && !in_array($op, ['create', 'update', 'delete'], true)) throw new FwInvalid('Unknown action');
-  if ($coll === 'orders' && $op !== 'update') throw new FwInvalid('Orders can only be updated (status / payment) from the admin panel');
+  if (in_array($coll, ['orders', 'inquiries', 'careers', 'vendors'], true) && $op !== 'update') throw new FwInvalid('Only the status of these records can be changed from the admin panel');
   if (in_array($op, ['update', 'delete'], true) && $id === null) throw new FwInvalid('Missing record id');
   if ($op !== 'delete' && !$isObj && !is_array($data)) throw new FwInvalid('Invalid data');
   if ($coll === 'settings' && !is_array($data)) throw new FwInvalid('Invalid data');
 
   $savers  = ['categories' => 'fw_save_category', 'products' => 'fw_save_product', 'services' => 'fw_save_service', 'projects' => 'fw_save_project',
-              'gallery' => 'fw_save_gallery', 'team' => 'fw_save_team', 'feedback' => 'fw_save_feedback', 'orders' => 'fw_save_order'];
+              'gallery' => 'fw_save_gallery', 'team' => 'fw_save_team', 'feedback' => 'fw_save_feedback', 'orders' => 'fw_save_order',
+              'inquiries' => 'fw_save_inquiry', 'careers' => 'fw_save_career', 'vendors' => 'fw_save_vendor'];
   $deleters = ['categories' => 'fw_delete_category', 'products' => 'fw_delete_product', 'services' => 'fw_delete_service', 'projects' => 'fw_delete_project',
                'gallery' => 'fw_delete_gallery', 'team' => 'fw_delete_team', 'feedback' => 'fw_delete_feedback'];
 
@@ -462,6 +476,8 @@ function fw_write(string $op, string $coll, ?int $id, $data, array $admin): arra
     if ($op === 'delete')     { $deleters[$coll]($id); return $id; }
     return $savers[$coll]($op === 'create' ? null : $id, $data);
   });
+
+  if ($coll === 'orders') fw_order_flush_mails();                  // buyer e-mails go out only after the change is safely saved
 
   /* reload everything the browser shows that may have changed */
   $refresh = [];
@@ -482,6 +498,9 @@ function fw_load_for_admin(string $name, array $admin) {
     case 'team':       return fw_team();
     case 'feedback':   return fw_feedback(true);
     case 'orders':     return fw_orders();
+    case 'inquiries':  return fw_inquiries();
+    case 'careers':    return fw_careers();
+    case 'vendors':    return fw_vendors();
     case 'content':    return fw_content();
     case 'settings':   $s = fw_settings(true); if (empty($s->adminName)) $s->adminName = $admin['name']; return $s;
   }

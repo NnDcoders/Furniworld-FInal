@@ -318,12 +318,12 @@ function fw_order_send_mails(array $o): bool {
 
     /* customer confirmation: only ever to the address they typed for THIS order, best effort */
     try {
-      $intro = 'Thank you for your order with Furniworld. Your order is confirmed and payment will be collected in cash on delivery. Our team will call you shortly to confirm size, finish and delivery date.';
+      $intro = 'Thank you for your order with Furniworld. Your order has been placed successfully. Our team will contact you shortly to confirm the order and discuss the further process (size, finish and delivery date). Payment will be collected in cash on delivery. Please keep your order ID handy: ' . $o['orderId'] . '.';
       $ctext = 'Dear ' . $c['name'] . ",\n\n" . $intro . "\n\n" . $text . "\nFor any help, call/WhatsApp +91 91046 24488 / +91 87807 07606 or write to " . $info . ".\n\nThank you for choosing Furniworld.\n";
       $chtml = '<p style="font-family:Arial,sans-serif;color:#0b1b4d">Dear ' . $h($c['name']) . ',</p><p style="font-family:Arial,sans-serif;color:#0b1b4d">' . $h($intro) . '</p>'
-             . $wrap('Order ' . $o['orderId'] . ' received', $table)
+             . $wrap('Your order ' . $o['orderId'] . ' has been placed', $table)
              . '<p style="font-family:Arial,sans-serif;color:#0b1b4d;font-size:13px">Questions? Call / WhatsApp <b>+91 91046 24488</b> / <b>+91 87807 07606</b> or write to ' . $h($info) . '.</p>';
-      fwm_send_logged($cfg, 'order_customer', (int)$o['id'], $c['email'], [], '[' . $cfg['site_name'] . '] Order ' . $o['orderId'] . ' received', $ctext, $chtml, [], $info, (string)$cfg['site_name']);
+      fwm_send_logged($cfg, 'order_customer', (int)$o['id'], $c['email'], [], '[' . $cfg['site_name'] . '] Your order ' . $o['orderId'] . ' has been placed', $ctext, $chtml, [], $info, (string)$cfg['site_name']);
     } catch (Throwable $e) { error_log('[furniworld order mail] customer copy failed: ' . $e->getMessage()); }
   } catch (Throwable $e) {
     error_log('[furniworld order mail] ' . $o['orderId'] . ': ' . $e->getMessage());
@@ -336,18 +336,108 @@ function fw_order_send_mails(array $o): bool {
 const FW_ORDER_STATUS   = ['Pending', 'Confirmed', 'Processing', 'Shipped', 'Delivered', 'Cancelled'];
 const FW_PAYMENT_STATUS = ['Pending', 'Paid', 'Cancelled'];
 
+/** The e-mail the BUYER gets when the admin changes the order status: [subject, headline, message, accent colour]. Edit the wording here. */
+function fw_order_status_messages(): array {
+  return [
+    'Confirmed'  => ['Your order has been confirmed', 'Your order has been confirmed',
+                     'Good news! We have confirmed your order. Our team will stay in touch with you about the next steps and the delivery date. Payment will be collected in cash on delivery.', '#1f8f4e'],
+    'Processing' => ['Your order is being prepared', 'Your order is being prepared',
+                     'Our team has started preparing your order. Quality checks and finishing are in progress. We will let you know as soon as it is ready to ship.', '#d98a00'],
+    'Shipped'    => ['Your order has been shipped', 'Your order has been shipped',
+                     'Your order has left our workshop and is on its way to you. Please keep your phone nearby, our delivery team will call before arriving. If you chose Cash on Delivery, please keep the amount ready.', '#2563eb'],
+    'Delivered'  => ['Your order has been delivered', 'Your order has been delivered',
+                     'Your order has been delivered. We hope you love your new furniture! If anything is not perfect, please call or write to us and we will make it right.', '#1f8f4e'],
+    'Cancelled'  => ['Your order has been cancelled', 'Your order has been cancelled',
+                     'Your order has been cancelled. If you did not ask for this, or would like to place the order again, please contact us and we will be happy to help.', '#c0392b'],
+  ];
+}
+
+/** mails waiting for the database commit, so the buyer is never told something that was then rolled back */
+function fw_order_mail_queue(?array $add = null, bool $flush = false): array {
+  static $q = [];
+  if ($add !== null) $q[] = $add;
+  if ($flush) { $out = $q; $q = []; return $out; }
+  return $q;
+}
+
 /** Admin changes an order. Partial update: only orderStatus and/or paymentStatus are accepted; the order itself never changes. */
 function fw_save_order(?int $id, array $d): int {
   if ($id === null) throw new FwInvalid('Orders are placed by customers at checkout and cannot be created here');
-  fw_must_exist('orders', $id, 'This order');
+  $o = fw_must_exist('orders', $id, 'This order');
   $cols = [];
   $status  = fw_enum_in($d, 'orderStatus', 'Order status', FW_ORDER_STATUS);
   $payment = fw_enum_in($d, 'paymentStatus', 'Payment status', FW_PAYMENT_STATUS);
   if ($status !== null)  $cols['order_status'] = $status;
   if ($payment !== null) $cols['payment_status'] = $payment;
   if (!$cols) throw new FwInvalid('Nothing to change');
+  if ($status !== null && $status !== (string)$o['order_status']) {
+    $was = (string)$o['order_status'];
+    if ($status === 'Cancelled' && $was === 'Delivered') throw new FwInvalid('A delivered order cannot be cancelled', 'orderStatus');
+    $items = db_all('SELECT product_id, qty FROM order_items WHERE order_id = ? AND product_id IS NOT NULL ORDER BY product_id', [$id]);
+    if ($status === 'Cancelled') {                       // cancelled: the stock goes back on the shelf
+      foreach ($items as $it) db_exec('UPDATE products SET quantity = quantity + ? WHERE id = ?', [(int)$it['qty'], (int)$it['product_id']]);
+    } elseif ($was === 'Cancelled') {                    // a cancelled order is re-opened: take the stock out again (if it is still there)
+      foreach ($items as $it) {
+        if (db_exec('UPDATE products SET quantity = quantity - ? WHERE id = ? AND quantity >= ?', [(int)$it['qty'], (int)$it['product_id'], (int)$it['qty']]) !== 1)
+          throw new FwInvalid('This order cannot be re-opened: an item is no longer in stock. Increase the stock first', 'orderStatus');
+      }
+    }
+  }
   fw_update('orders', $id, $cols);
+  if ($status !== null && $status !== (string)$o['order_status']) fw_order_mail_queue(['id' => $id, 'status' => $status]);   // only a real change sends a mail
   return $id;
+}
+
+/** send the queued buyer mails. Call AFTER the transaction is committed. Never throws. */
+function fw_order_flush_mails(): void {
+  foreach (fw_order_mail_queue(null, true) as $job) {
+    $ok = false;
+    try { $ok = fw_order_status_mail((int)$job['id'], (string)$job['status']); }
+    catch (Throwable $e) { error_log('[furniworld order status mail] ' . $e->getMessage()); }
+    if (!$ok) { try { audit(null, 'order_status_mail_failed', 'orders', (int)$job['id'], ['status' => $job['status']]); } catch (Throwable $e) { } }
+  }
+}
+
+/** one status mail to the buyer. true = sent (or nothing to send, e.g. back to Pending) */
+function fw_order_status_mail(int $orderId, string $status): bool {
+  $m = fw_order_status_messages()[$status] ?? null;
+  if ($m === null) return true;
+  require_once __DIR__ . '/mail.php';
+  [$subject, $headline, $para, $color] = $m;
+  $o = fw_order_load($orderId); $c = $o['customer'];
+  if (!fwm_valid_email($c['email'])) return false;
+  $cfg = fw_load_config();
+  $info = (string)$cfg['boxes']['info'];
+  $h = function (string $s): string { return htmlspecialchars($s, ENT_QUOTES, 'UTF-8'); };
+
+  $rows = [['Order ID', $o['orderId']], ['Payment', 'Cash on Delivery']];
+  foreach ($o['items'] as $i => $it) {
+    $v = $it['name'] . ' × ' . $it['qty'] . ' — ' . fw_money($it['line']);
+    if ($it['options'] !== '') $v .= "\nOptions: " . $it['options'];
+    $rows[] = ['Item ' . ($i + 1), $v];
+  }
+  $rows[] = ['Total', fw_money($o['total'])];
+  $addr = implode(', ', array_filter([$c['address1'], $c['address2'], $c['landmark'], $c['area'], $c['city'], $c['state'], $c['pincode']], function ($x) { return $x !== ''; }));
+  $rows[] = ['Delivery address', $addr];
+
+  $text = ''; $table = '<table cellpadding="0" cellspacing="0" style="width:100%;border-collapse:collapse;font-size:14px">';
+  foreach ($rows as [$l, $v]) {
+    $text .= $l . ': ' . $v . "\n";
+    $table .= '<tr><td style="padding:7px 12px 7px 0;color:#5b6785;vertical-align:top;white-space:nowrap;border-bottom:1px solid #eef1f8">' . $h($l) . '</td>'
+            . '<td style="padding:7px 0;border-bottom:1px solid #eef1f8">' . nl2br($h($v)) . '</td></tr>';
+  }
+  $table .= '</table>';
+  $html = '<div style="font-family:Arial,Helvetica,sans-serif;color:#0b1b4d;max-width:640px;margin:auto;border:1px solid #e3e8f3;border-radius:10px;overflow:hidden">'
+        . '<div style="background:#0b1b4d;color:#fff;padding:16px 22px;font-size:18px"><b style="color:#e6b54a">Furni</b>world &nbsp;<span style="font-size:12px;opacity:.7">The Craft of Luxurious Living</span></div>'
+        . '<div style="height:4px;background:' . $color . '"></div>'
+        . '<div style="padding:20px 22px"><h2 style="margin:0 0 14px;font-size:18px;color:' . $color . '">' . $h($headline) . '</h2>'
+        . '<p style="font-size:14px;line-height:1.6;margin:0 0 10px">Dear ' . $h($c['name']) . ',</p>'
+        . '<p style="font-size:14px;line-height:1.6;margin:0 0 16px">' . $h($para) . '</p>' . $table
+        . '<p style="font-size:13px;margin:18px 0 0">Questions? Call / WhatsApp <b>+91 91046 24488</b> / <b>+91 87807 07606</b> or write to ' . $h($info) . '.</p>'
+        . '<p style="font-size:13px;margin:10px 0 0">Thank you for choosing Furniworld.</p></div></div>';
+  $plain = 'Dear ' . $c['name'] . ",\n\n" . $headline . ' (Order ' . $o['orderId'] . ")\n\n" . $para . "\n\n" . $text
+         . "\nFor any help, call/WhatsApp +91 91046 24488 / +91 87807 07606 or write to " . $info . ".\n\nThank you for choosing Furniworld.\n";
+  return fwm_send_logged($cfg, 'order_status', $orderId, $c['email'], [], '[' . $cfg['site_name'] . '] ' . $subject . ' — Order ' . $o['orderId'], $plain, $html, [], $info, (string)$cfg['site_name']);
 }
 
 /* ------------------------------------------------------------------ admin: read-only lists */
