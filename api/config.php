@@ -2,10 +2,18 @@
 /* ==========================================================================
    Furniworld mail settings.  Edit this file on the server — nothing else needs touching.
    ========================================================================== */
+/* local or production: change it in api/config.env.php (the only switch) */
+$fwEnv = is_file(__DIR__ . '/config.env.php') ? require __DIR__ . '/config.env.php' : 'production';
+$fwSites = [
+  'local'      => 'http://localhost/NnD_Coders/Furniworld-FInal',    // your computer
+  'production' => 'https://furniworld.co.in',                        // the live website
+];
+if (!isset($fwSites[$fwEnv])) $fwEnv = 'production';
+
 return [
+  'env'       => $fwEnv,
   'site_name' => 'Furniworld',
-  'site_url' => 'http://localhost/NnD_Coders/Furniworld-FInal', // Local Environment
-  // 'site_url'  => 'https://furniworld.co.in', // Production Environment
+  'site_url'  => $fwSites[$fwEnv],
 
   /* The five company mailboxes. info@ is the MAIN mailbox and gets a copy of every message. */
   'boxes' => [

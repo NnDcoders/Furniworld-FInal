@@ -7,6 +7,9 @@ storage/applications/*
 !storage/applications/.gitkeep
 
 storage/payments/*
-
+!storage/payments/.gitkeep
 # private mail password (copy api/config.local.example.php to api/config.local.php and fill it in)
 api/config.local.php
+
+# which environment this copy runs in (local or production): different on every machine, never committed
+api/config.env.php
