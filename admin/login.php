@@ -7,7 +7,7 @@ if (admin_current()) { header('Location: dashboard.php'); exit; }     // already
 
 /* Post/Redirect/Get: a failed login redirects back to this page, so pressing refresh (F5) only reloads the page.
    It never re-sends the form, so a refresh can no longer count as one more failed attempt. */
-$error = ''; $user = '';
+$error = ''; $user = ''; $okMsg = '';
 if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
   $user = cut(trim((string)($_POST['username'] ?? '')), 50);
   if (!isset($_COOKIE[FW_SESSION_NAME])) {
@@ -28,6 +28,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
   unset($_SESSION['login_flash']);
   $error = is_array($flash) ? (string)($flash['error'] ?? '') : '';
   $user  = is_array($flash) ? (string)($flash['user'] ?? '') : '';
+  $okMsg = is_array($flash) ? (string)($flash['ok'] ?? '') : '';
 }
 ?>
 <!DOCTYPE html>
@@ -111,6 +112,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                     >
                 </div>
 
+                <?php if ($okMsg !== ''): ?><p style="color:#2f7a4a; font-weight:600" role="status"><?= e($okMsg) ?></p><?php endif; ?>
+
                 <!-- Login Error Message -->
                 <p
                     id="le"
@@ -127,6 +130,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                 >
                     Sign in
                 </button>
+
+                <p style="text-align:center; margin-top:1rem"><a href="forgot.php">Forgot your password?</a></p>
 
             </form>
 

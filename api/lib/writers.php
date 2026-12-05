@@ -440,6 +440,14 @@ function fw_save_settings(array $d): void {
       $oldV = (string)db_val('SELECT setting_val FROM site_settings WHERE setting_key = ?', [$k]);
       if ($oldV !== (string)$v) { $a = admin_current(); audit($a ? (int)$a['id'] : null, 'payment_setting_changed', 'settings', null, ['key' => $k, 'from' => $oldV, 'to' => (string)$v]); }
     }
+    if ($k === 'adminEmail' && (string)$v !== '') {               // the signed-in admin's own e-mail (password reset codes go there); only when the value really changed
+      $oldE = (string)db_val("SELECT setting_val FROM site_settings WHERE setting_key = 'adminEmail'");
+      $a = admin_current();
+      if ($a && $oldE !== (string)$v) {
+        try { $prevE = (string)db_val('SELECT email FROM admins WHERE id = ?', [(int)$a['id']]); db_exec('UPDATE admins SET email = ? WHERE id = ?', [(string)$v, (int)$a['id']]); audit((int)$a['id'], 'admin_email_changed', 'admins', (int)$a['id'], ['from' => $prevE, 'to' => (string)$v]); }
+        catch (Throwable $e) { error_log('[furniworld] admins.email not saved (run step9-admin-email.sql): ' . $e->getMessage()); }
+      }
+    }
     db_exec('INSERT INTO site_settings (setting_key, setting_val) VALUES (?, ?) ON DUPLICATE KEY UPDATE setting_val = VALUES(setting_val)', [$k, (string)$v]);
   }
 }

@@ -116,6 +116,8 @@ function admin_current(): ?array {
   $row = db_row('SELECT id, username, name, role, is_active FROM admins WHERE id = ?', [(int)$s['id']]);
   if (!$row || (int)$row['is_active'] !== 1) { admin_forget(); return $admin = null; }
 
+  try { $pwc = (int)db_val('SELECT UNIX_TIMESTAMP(password_changed_at) FROM admins WHERE id = ?', [(int)$s['id']]); } catch (Throwable $e) { $pwc = 0; }   // step8 column
+  if ($pwc > 0 && (int)($s['login_at'] ?? 0) < $pwc) { admin_forget(); return $admin = null; }          // the password was changed after this session started: sign it out
   $_SESSION['admin']['last_seen'] = $now;
   return $admin = ['id' => (int)$row['id'], 'username' => $row['username'], 'name' => $row['name'], 'role' => $row['role']];
 }
